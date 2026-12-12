@@ -166,11 +166,13 @@ fn revoke_and_delete(
             ended = Some(now.tokens.access_token.clone());
         }
     }
-    deleted?;
+    // Said before the lock's error: the entry is gone by then, and running the
+    // command again would not find it.
     let unread = unread.take();
     if let Some(e) = &unread {
         session::warn_lost(e);
     }
+    deleted?;
     Ok(Deleted {
         found: found.get(),
         revoked,
