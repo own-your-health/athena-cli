@@ -34,6 +34,9 @@ on this repository. Please do not open a public issue.
   leftovers` lists what no profile in the config has, and `--remove` revokes
   each sign-in it can read before deleting it. One that cannot be revoked is
   deleted all the same, with a warning, and its tokens lapse on their own.
+  Another `--config` that uses the name is signed out too. With the key lost,
+  `profiles remove` and `profiles leftovers` stop with an error; `auth reset`
+  is the way out.
 - **No client secret exists**: athena is a public client, and each sign-in is
   bound to its PKCE verifier (S256), so a stolen authorization code is
   useless.
