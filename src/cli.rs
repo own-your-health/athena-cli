@@ -200,7 +200,9 @@ pub struct LoginCmd {
     #[arg(long, value_name = "ORG")]
     pub org: String,
     /// A short name for the patient this sign-in picks (`kid1`, `me`), so
-    /// later commands can say `--patient <LABEL>`.
+    /// later commands can say `--patient <LABEL>`. A new sign-in of the same
+    /// patient has the label given with it, or none; `auth relabel` changes
+    /// one without signing in, and `profiles rename` changes none.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
     /// Print the sign-in page's address instead of opening the profile's
@@ -3529,6 +3531,65 @@ mod tests {
         assert_eq!(http.seen(), [("replaced".to_string(), 1)]);
         let now = store.load(&session::key("wide", "a-1.E-1")).unwrap();
         assert_eq!(now.unwrap().tokens.access_token, "new");
+    }
+
+    /// Sign-ins of one profile that overlap: each is stored and indexed under
+    /// the lock by its practice and patient, whatever its label. So of one
+    /// patient the last is kept, with the tokens it replaced revoked, and
+    /// `auth logout --all` and `profiles remove` find every entry.
+    #[test]
+    fn overlapping_sign_ins_leave_nothing_behind() {
+        for removal in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = test_ctx(dir.path());
+            let adult1 = add_profile(&ctx, "adult1");
+            let http = Endpoint::new(dir.path(), "");
+            let store = ctx.sessions(&adult1).unwrap();
+            // All three read the profile before any of them ended.
+            let ended = [
+                ("a-1.E-1", "kid1", "first"),
+                ("a-1.E-1", "kid2", "second"),
+                ("a-1.E-2", "kid2", "third"),
+            ];
+            for (patient, label, token) in ended {
+                let args = ["athena", "auth", "login", "--org", "wide", "--label", label];
+                let cli = Cli::try_parse_from(args).unwrap();
+                let Command::Auth(AuthCmd::Login(args)) = cli.command else {
+                    panic!("not a sign-in")
+                };
+                let mut session = session::test_session("wide", patient, Some(REVOKE), 2_000);
+                session.tokens.access_token = token.into();
+                let outcome = login::Outcome {
+                    session,
+                    relationship: None,
+                    not_granted: Vec::new(),
+                };
+                let practice = Practice::default();
+                let keep = || keep_sign_in(&ctx, &args, &practice, &adult1, &*store, outcome);
+                let kept = ctx.lock().unwrap().hold(keep).unwrap();
+                settle(&http, &kept).unwrap();
+            }
+            assert_eq!(http.seen(), [("first".to_string(), 1)]);
+            assert_eq!(entries(dir.path()).len(), 2);
+            let rows = ctx.index().unwrap().sessions;
+            assert_eq!(rows.len(), 2);
+
+            if removal {
+                let drop_entry = || {
+                    ctx.update(|c| Ok(c.profiles.remove(adult1.name())))
+                        .map(drop)
+                };
+                Host(&ctx, &http).remove_data(&adult1, &drop_entry).unwrap();
+            } else {
+                let (lock, keychain) = (ctx.lock().unwrap(), &*ctx.outside.keychain);
+                for row in &rows {
+                    logout::sign_out(&http, &lock, &*store, keychain, &row.org, &row.patient)
+                        .unwrap();
+                }
+            }
+            assert!(entries(dir.path()).is_empty(), "removal: {removal}");
+            assert_eq!(http.seen().len(), 3, "every token was revoked");
+        }
     }
 
     /// `auth reset` clears the one vault every `--config` uses, so it says
