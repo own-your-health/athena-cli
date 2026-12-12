@@ -114,7 +114,7 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `registration [--env preview\|production]` | What to enter in athenahealth's Developer Portal to register an app for athena (medical-common's `registration/v2`), with this configuration's redirect ports; `--env preview` for the sandbox's app |
 | `config set\|unset practice <slug>` | A practice profile: environment, practice, brand and chart sharing group ids, or a FHIR base in full |
 | `profiles list\|add\|rename\|remove` | Login profiles, one per person who signs in (`profile-list/v1`, `profile-change/v1`). A renamed profile stays signed in. `remove` removes the profile's browser profile, then revokes and deletes its sign-ins, then the profile; it asks first, or takes `--force`, and with the profile's Chrome open it refuses and removes nothing |
-| `profiles leftovers [--remove <STORAGE_NAME>]` | Sign-ins and browser profiles that no profile in this config has (`profile-leftovers/v1`). Another `--config` of yours may still use a listed one. `--remove` asks first, or takes `--force`, and revokes the sign-ins it can read before deleting them |
+| `profiles leftovers [--remove <STORAGE_NAME>]` | Sign-ins and browser profiles that no profile in this config has (`profile-leftovers/v1`). `--remove` asks first, or takes `--force`, and revokes the sign-ins it can read before deleting them. Another `--config` of yours may still use a listed one, and would be signed out too |
 | `profiles migrate <NAME> --org <ORG> --patient <ID\|LABEL>...` | Move sign-ins stored before v0.4.0 into a profile (`profile-migrate/v1`); `profiles list` shows them |
 | `auth login --org <ORG> [--label <WHO>]` | Standalone patient launch in the profile's own Chrome window (PKCE, loopback); one sign-in per patient record. It refuses a grant with no read scope and names the types a partial grant leaves out (`types_not_granted`). A second sign-in for the same patient replaces the first and revokes the tokens the first held alone (nothing, when both are one renewed grant) |
 | `auth status` / `auth logout` | Each sign-in's state (`auth-status/v1`), with whether each environment's client id is configured (`clients`, the id by its last four characters). Each sign-in shows its own client id the same way (`client_id_ends_with`), left out for an id under 12 characters; remove one or all |
@@ -130,8 +130,12 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 Every command takes `--json`. Every command that uses a sign-in (`auth`,
 `patients`, `records`, `documents`, `api`) takes `--profile <NAME>`; there is
 no default, and a missing or unknown profile is exit 2, listing the ones
-configured. The other commands, `auth reset` among them, refuse it. Exit codes: 0 ok, 2 usage, 3 sign-in needed or refused, 4 not
-found, 5 the practice or network failed, 6 confirmation needed. With
+configured. The other commands, `auth reset` among them, refuse it. Exit codes: 0
+ok, 1 other errors (a denied keychain read among them), 2 usage, 3 sign-in
+needed or refused, or the keychain refused or did not answer, 4 not found, 5
+the practice, the network or the keychain could not be reached, 6
+confirmation needed. A command stopped by a keychain read deletes no sign-in;
+run it again once the keychain answers. With
 `--json` an error prints `{"error": {"code", "message"}}`, and `reason`
 and `remedy` when it has them (`no_client` for a missing client id).
 
@@ -219,8 +223,11 @@ labels and browser profiles. Scripts change first:
 
 - `ATHENA_PROFILE` is not read. Pass `--profile <NAME>`, which v0.6.2 takes too.
 - `profiles add` and `profiles remove` print `profile-change/v1`, not
-  `profile-add/v1` and `profile-remove/v1`. Adding a profile that exists and
-  removing one that does not are exit 2.
+  `profile-add/v1` and `profile-remove/v1`. Adding a profile that exists is
+  exit 2 (it was 0). Removing one that does not is exit 2 with `--force` or at
+  a terminal (it was 4), and exit 6 from a script without `--force`. A setup
+  step that may run twice checks `profiles list --json` first, and adds only
+  a name that is not in it.
 
 v0.6.2 reads everything v0.7.0 writes until a profile is added or renamed,
 `profiles migrate` into a new one included. Then it refuses the config (exit

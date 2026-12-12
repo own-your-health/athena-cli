@@ -1,6 +1,6 @@
 //! The command line: the clap tree and one handler per command.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -200,7 +200,9 @@ pub struct LoginCmd {
     #[arg(long, value_name = "ORG")]
     pub org: String,
     /// A short name for the patient this sign-in picks (`kid1`, `me`), so
-    /// later commands can say `--patient <LABEL>`.
+    /// later commands can say `--patient <LABEL>`. A new sign-in of the same
+    /// patient has the label given with it, or none; `auth relabel` changes
+    /// one without signing in, and `profiles rename` changes none.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
     /// Print the sign-in page's address instead of opening the profile's
@@ -734,21 +736,35 @@ fn auth_login(ctx: &Ctx, args: LoginCmd) -> Result<(), CliError> {
         scope_version: config.scope_version(),
     };
     let store = ctx.sessions(&profile)?;
+    // The vault's key, while failing costs nothing: without it the sign-in
+    // could be neither stored nor compared with the one it replaces.
+    session::sessions(&*ctx.vault()?, &profile, &ctx.store)
+        .accounts()
+        .map_err(session::lost_key)?;
+    let issued = RefCell::new(None);
+    let sign_in = || {
+        let outcome = wait_for_sign_in(ctx, &args, &profile, &http, &request)?;
+        *issued.borrow_mut() = Some(outcome.session.clone());
+        Ok(outcome)
+    };
     let keep = |outcome| keep_sign_in(ctx, &args, &practice, &profile, &*store, outcome);
     let kept = if args.no_browser {
-        lock.before_signin()?;
-        let outcome = wait_for_sign_in(ctx, &args, &profile, &http, &request)?;
-        store_signin(&lock, || ctx.profiles(), &profile, |_| keep(outcome))?
+        (|| {
+            lock.before_signin()?;
+            let outcome = sign_in()?;
+            store_signin(&lock, || ctx.profiles(), &profile, |_| keep(outcome))
+        })()
     } else {
         browser_signin(
             &lock,
             || ctx.profiles(),
             &profile,
-            || wait_for_sign_in(ctx, &args, &profile, &http, &request),
+            sign_in,
             |_, outcome| keep(outcome),
             ctx.outside.forget_browser,
-        )?
+        )
     };
+    let kept = kept.map_err(|e| not_kept(&http, issued.take(), e))?;
     let (replaced_revoked, login_matches) = settle(&http, &kept)?;
     let Kept {
         signed_in,
@@ -854,6 +870,18 @@ fn auth_login(ctx: &Ctx, args: LoginCmd) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+/// The error of a sign-in that was not stored, after revoking what
+/// athenahealth `issued` to it: nothing else holds those tokens.
+fn not_kept(http: &dyn crate::http::Http, issued: Option<SmartSession>, e: CliError) -> CliError {
+    match issued {
+        Some(new) if !logout::revoke_all(http, &new) => e.with_note(
+            "athenahealth had signed you in already; that sign-in could not be revoked and \
+             lapses on its own",
+        ),
+        _ => e,
+    }
 }
 
 /// The browser's part of `auth login`: nothing is stored yet.
@@ -1271,9 +1299,7 @@ fn auth_logout(ctx: &Ctx, args: LogoutCmd) -> Result<(), CliError> {
         });
         match result.left_behind {
             None => {
-                ctx.update_index(|index| {
-                    Ok(index.remove(Some(stored.storage()), &entry.org, &entry.patient))
-                })?;
+                drop_row(ctx, &lock, &*store, &stored, &entry)?;
                 done.push(row);
             }
             Some(e) => {
@@ -1325,6 +1351,27 @@ fn auth_logout(ctx: &Ctx, args: LogoutCmd) -> Result<(), CliError> {
         std::process::exit(e.exit_code());
     }
     Ok(())
+}
+
+/// Take the index row of a sign-in that `auth logout` deleted, under the
+/// refresh lock. One that was stored for the patient since keeps the row: a
+/// sign-in that no row names is one `auth logout` does not find.
+fn drop_row(
+    ctx: &Ctx,
+    lock: &RefreshLock,
+    store: &dyn SessionStore,
+    profile: &StoredProfile,
+    entry: &SessionEntry,
+) -> Result<(), CliError> {
+    lock.hold(|| {
+        if !matches!(session::held(store, &entry.key())?, session::Held::Nothing) {
+            return Ok(());
+        }
+        ctx.update_index(|index| {
+            index.remove(Some(profile.storage()), &entry.org, &entry.patient);
+            Ok(())
+        })
+    })
 }
 
 // ---------------------------------------------------------------- profiles
@@ -1387,11 +1434,20 @@ impl ProfileHost for Host<'_> {
         let lock = ctx.lock()?;
         (ctx.outside.forget_browser)(gone.storage())?;
         sign_out_profile(ctx, gone, &lock, self.1)?;
+        // A sign-in that finished since is deleted with the rest, and revoked
+        // once the lock is released.
+        let late = RefCell::new(Vec::new());
+        let store = ctx.sessions(gone)?;
         let removed = remove_with_browser(
             &lock,
             gone,
             ctx.outside.forget_browser,
             || {
+                for account in session::sessions(&vault, gone, &ctx.store).accounts()? {
+                    if let session::Held::Session(now) = session::held(&*store, &account)? {
+                        late.borrow_mut().push(now);
+                    }
+                }
                 let removed = vault.remove_owned(gone)?;
                 ctx.update_index(|index| {
                     index.forget(gone.storage());
@@ -1399,7 +1455,11 @@ impl ProfileHost for Host<'_> {
                 })
             },
             drop_entry,
-        )?;
+        );
+        for session in late.take() {
+            logout::revoke_all(self.1, &session);
+        }
+        let removed = removed?;
         if removed.unreadable > 0 {
             eprintln!(
                 "warning: {} file(s) in {} do not decrypt and were left; they may be a sign-in of \
@@ -1428,6 +1488,10 @@ impl ProfileHost for Host<'_> {
     /// can still be read; one that cannot be is removed all the same.
     fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
         let vault = self.0.vault()?;
+        // A keychain that refuses stops this before anything goes.
+        if left.entries > 0 {
+            vault.names().map_err(session::lost_key)?;
+        }
         (self.0.outside.forget_browser)(&left.storage_name)?;
         if left.entries > 0 {
             let unrevoked = revoke_under(&vault, &left.storage_name, self.1)?;
@@ -1717,7 +1781,14 @@ fn migrate_with(ctx: &Ctx, args: MigrateCmd, http: &dyn crate::http::Http) -> Re
         // When the profile holds this sign-in already, both copies are read
         // first, so the one the move does not keep can be revoked. (Only
         // then: reading the old item is a Keychain prompt.)
-        let held = sessions.load(&account).ok().flatten();
+        let held = match session::held(&sessions, &account)? {
+            session::Held::Nothing => None,
+            session::Held::Session(held) => Some(*held),
+            session::Held::Lost(e) => {
+                session::warn_lost(&e);
+                None
+            }
+        };
         let old = match held {
             Some(_) => from
                 .get(&account)?
@@ -3310,6 +3381,324 @@ mod tests {
         }
     }
 
+    /// A keychain that has the key and does not give it: an error, or a dialog
+    /// that nobody answers.
+    struct Refuses(Arc<MemoryKeys>, Option<fn() -> CliError>);
+    /// How long these tests wait for the keychain.
+    const WAIT: Duration = Duration::from_millis(400);
+    impl KeyStore for Refuses {
+        fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
+            if let Some(refusal) = self.1 {
+                return Err(refusal());
+            }
+            // A dialog that nobody answers.
+            std::thread::sleep(WAIT * 3);
+            self.0.get(account)
+        }
+        fn set(&self, account: &str, value: &Secret) -> Result<(), CliError> {
+            self.0.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<bool, CliError> {
+            self.0.delete(account)
+        }
+    }
+
+    /// A key that is denied, refused, not answered or out of reach is not a
+    /// lost one: a sign-out, a new sign-in and either removal stop with the
+    /// vault, the index and the config as they were, and nothing revoked.
+    #[test]
+    fn a_keychain_that_refuses_stops_everything_with_nothing_changed() {
+        // As `CredentialStore::get` says a denial, and as the library says a
+        // refusal it can tell from other failures.
+        let denied = || CliError::Keychain("reading credential: not allowed".into());
+        let refused = || {
+            CliError::Auth("the keychain refused the read".into())
+                .because(Reason::CredentialUnreadable)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = test_ctx(dir.path());
+        ctx.outside.forget_browser = |_| panic!("the browser profile was touched");
+        let (adult1, adult2) = (add_profile(&ctx, "adult1"), add_profile(&ctx, "adult2"));
+        let keys = Arc::new(MemoryKeys::new());
+        let use_keys = |ctx: &mut Ctx, keys: Arc<dyn KeyStore>| {
+            let vault = Vault::new(keys, dir.path().join("vault")).bound_key_reads(WAIT);
+            ctx.vault = OnceCell::new();
+            let _ = ctx.vault.set(Arc::new(vault));
+        };
+        use_keys(&mut ctx, keys.clone());
+        sign_in(&ctx, &adult1, "a-1.E-1", "held", true);
+        sign_in(&ctx, &adult2, "a-1.E-1", "left", true);
+        let left = Leftover {
+            storage_name: adult2.storage().clone(),
+            entries: 1,
+            browser_profile: false,
+            files: 1,
+        };
+        let before = snapshot(dir.path());
+        let refusals: [(i32, Arc<dyn KeyStore>); 4] = [
+            (1, Arc::new(Refuses(keys.clone(), Some(denied)))),
+            (3, Arc::new(Refuses(keys.clone(), Some(refused)))),
+            (3, Arc::new(Refuses(keys.clone(), None))),
+            (5, keys.clone()),
+        ];
+        let http = Endpoint::new(dir.path(), "");
+        for (code, refusing) in refusals {
+            if code == 5 {
+                keys.cut_off();
+            }
+            type Step<'a> = (&'a str, &'a dyn Fn(&Ctx) -> Result<(), CliError>);
+            let steps: [Step; 4] = [
+                ("auth logout", &|ctx| {
+                    let store = ctx.sessions(&adult1)?;
+                    let legacy = &*ctx.outside.keychain;
+                    logout::sign_out(&http, &ctx.lock()?, &*store, legacy, "wide", "a-1.E-1")
+                        .map(drop)
+                }),
+                ("auth login", &|ctx| {
+                    let mut new = session::test_session("wide", "a-1.E-1", Some(REVOKE), 2_000);
+                    new.tokens.access_token = "new".into();
+                    login::store_replacing(&*ctx.sessions(&adult1)?, &new).map(drop)
+                }),
+                ("profiles remove", &|ctx| {
+                    let drop_entry = || panic!("the profile was dropped");
+                    Host(ctx, &http).remove_data(&adult1, &drop_entry)
+                }),
+                ("profiles leftovers --remove", &|ctx| {
+                    Host(ctx, &http).remove_leftover(&left)
+                }),
+            ];
+            for (what, step) in steps {
+                // Each is a run of its own: none has read the key before.
+                use_keys(&mut ctx, refusing.clone());
+                let e = step(&ctx).unwrap_err();
+                assert_eq!(e.exit_code(), code, "{what}: {e}");
+                assert_eq!(snapshot(dir.path()), before, "{code} {what}");
+            }
+        }
+        assert!(http.seen().is_empty());
+
+        // The same commands once the keychain answers.
+        keys.reconnect();
+        use_keys(&mut ctx, keys.clone());
+        ctx.outside.forget_browser = |_| Ok(true);
+        Host(&ctx, &http).remove_leftover(&left).unwrap();
+        let drop_entry = || Ok(());
+        Host(&ctx, &http).remove_data(&adult1, &drop_entry).unwrap();
+        let seen = http.seen();
+        let revoked: Vec<&str> = seen.iter().map(|(token, _)| token.as_str()).collect();
+        assert_eq!(revoked, ["held", "left"]);
+        assert!(entries(dir.path()).is_empty());
+    }
+
+    /// A sign-in that is stored while a sign-out, or a removal, revokes the
+    /// one before: it is deleted and revoked too, so no token stays live that
+    /// the vault does not hold.
+    #[test]
+    fn a_sign_in_stored_during_a_revocation_is_revoked_too() {
+        /// Stores another sign-in, once, as the first revocation is answered.
+        struct Meanwhile<'a> {
+            ctx: &'a Ctx,
+            profile: &'a StoredProfile,
+            patient: std::cell::Cell<Option<&'static str>>,
+            seen: RefCell<Vec<String>>,
+        }
+        impl crate::http::Http for Meanwhile<'_> {
+            fn call(
+                &self,
+                request: pk_cli_core::transport::HttpRequest,
+            ) -> Result<pk_cli_core::transport::HttpResponse, CliError> {
+                let body = request.body.clone().unwrap_or_default();
+                let token = body.split('&').find_map(|p| p.strip_prefix("token="));
+                self.seen.borrow_mut().push(token.unwrap().to_string());
+                if let Some(patient) = self.patient.take() {
+                    sign_in(self.ctx, self.profile, patient, "second", true);
+                }
+                Ok(pk_cli_core::transport::HttpResponse::new(200, ""))
+            }
+        }
+        // The last is stored once the removal has listed what the vault has:
+        // the first is in no index row, so it is revoked after that.
+        for (removal, patient, listed) in [
+            (false, "a-1.E-1", true),
+            (true, "a-1.E-1", true),
+            (true, "a-1.E-2", true),
+            (true, "a-1.E-2", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = test_ctx(dir.path());
+            let adult1 = add_profile(&ctx, "adult1");
+            sign_in(&ctx, &adult1, "a-1.E-1", "first", listed);
+            let http = Meanwhile {
+                ctx: &ctx,
+                profile: &adult1,
+                patient: std::cell::Cell::new(Some(patient)),
+                seen: Default::default(),
+            };
+            if removal {
+                let drop_entry = || Ok(());
+                Host(&ctx, &http).remove_data(&adult1, &drop_entry).unwrap();
+            } else {
+                let (lock, store) = (ctx.lock().unwrap(), ctx.sessions(&adult1).unwrap());
+                let legacy = &*ctx.outside.keychain;
+                let done =
+                    logout::sign_out(&http, &lock, &*store, legacy, "wide", patient).unwrap();
+                assert!(done.credential_removed && done.revoked);
+            }
+            let seen = http.seen.borrow().clone();
+            assert_eq!(
+                seen,
+                ["first", "second"],
+                "removal: {removal}, {patient}, {listed}"
+            );
+            assert!(entries(dir.path()).is_empty());
+        }
+    }
+
+    /// A sign-in that can never be read is deleted, unrevoked, and said to be
+    /// so once: an entry that does not decrypt, one that is no session, and one
+    /// whose key is lost.
+    #[test]
+    fn a_sign_out_deletes_a_sign_in_that_can_never_be_read() {
+        for fault in ["damaged", "no session", "lost key"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut ctx = test_ctx(dir.path());
+            let keys = Arc::new(MemoryKeys::new());
+            let open = || Arc::new(Vault::new(keys.clone(), dir.path().join("vault")));
+            ctx.vault = OnceCell::new();
+            let _ = ctx.vault.set(open());
+            let adult1 = add_profile(&ctx, "adult1");
+            sign_in(&ctx, &adult1, "a-1.E-1", "held", true);
+            let files = entries(dir.path());
+            match fault {
+                "damaged" => {
+                    std::fs::write(dir.path().join("vault").join(&files[0]), "PKV1 no").unwrap()
+                }
+                "no session" => {
+                    let name = adult1.storage().entry("wide/a-1.E-1");
+                    open().put(&name, &Secret::new("{}")).unwrap();
+                }
+                _ => keys.forget(),
+            }
+            ctx.vault = OnceCell::new();
+            let _ = ctx.vault.set(open());
+            let http = Endpoint::new(dir.path(), "");
+            let store = ctx.sessions(&adult1).unwrap();
+            let legacy = &*ctx.outside.keychain;
+            let lock = ctx.lock().unwrap();
+            let done = logout::sign_out(&http, &lock, &*store, legacy, "wide", "a-1.E-1").unwrap();
+            assert!(
+                done.credential_removed && done.lost && !done.revoked,
+                "{fault}"
+            );
+            assert!(http.seen().is_empty(), "{fault}");
+            assert!(entries(dir.path()).is_empty(), "{fault}");
+            // Nothing is left to say it again about.
+            let again = logout::sign_out(&http, &lock, &*store, legacy, "wide", "a-1.E-1").unwrap();
+            assert!(!again.credential_removed && !again.lost, "{fault}");
+        }
+    }
+
+    /// `auth logout` takes the index row of the sign-in it deleted, and leaves
+    /// that of one stored for the patient since.
+    #[test]
+    fn a_row_goes_only_with_its_sign_in() {
+        for stored_since in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = test_ctx(dir.path());
+            let adult1 = add_profile(&ctx, "adult1");
+            sign_in(&ctx, &adult1, "a-1.E-1", "first", true);
+            let row = ctx.index().unwrap().sessions[0].clone();
+            let (lock, store) = (ctx.lock().unwrap(), ctx.sessions(&adult1).unwrap());
+            if !stored_since {
+                store.delete(&row.key()).unwrap();
+            }
+            drop_row(&ctx, &lock, &*store, &adult1, &row).unwrap();
+            let rows = ctx.index().unwrap().sessions.len();
+            assert_eq!(rows, usize::from(stored_since));
+        }
+    }
+
+    /// `profiles migrate` into a profile that holds the sign-in already reads
+    /// both copies to revoke the one it drops. With the key refused it stops:
+    /// both copies stay, and nothing is revoked.
+    #[test]
+    fn a_migration_stops_when_the_vaults_key_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = test_ctx(dir.path());
+        let keys = Arc::new(MemoryKeys::new());
+        let use_keys = |ctx: &mut Ctx, keys: Arc<dyn KeyStore>| {
+            ctx.vault = OnceCell::new();
+            let vault = Vault::new(keys, dir.path().join("vault"));
+            let _ = ctx.vault.set(Arc::new(vault));
+        };
+        use_keys(&mut ctx, keys.clone());
+        let mut index = SessionIndex::default();
+        index.upsert(old_entry("a-1.E-1", "first"));
+        index.save(&ctx.sessions_path().unwrap()).unwrap();
+        let profile = old_profile(&ctx, "adult1");
+        sign_in(&ctx, &profile, "a-1.E-1", "held", false);
+        let mut newer = session::test_session("wide", "a-1.E-1", Some(REVOKE), 9_000);
+        newer.tokens.access_token = "newer".into();
+        let account = session::key("wide", "a-1.E-1");
+        let item = Secret::new(serde_json::to_string(&newer).unwrap());
+        ctx.outside.keychain.set(&account, &item).unwrap();
+
+        let before = snapshot(dir.path());
+        let http = Endpoint::new(dir.path(), "");
+        let refused = || {
+            CliError::Auth("the keychain refused the read".into())
+                .because(Reason::CredentialUnreadable)
+        };
+        // Refused once: a person who then allows it must not lose a copy.
+        struct Once(Arc<MemoryKeys>, std::sync::Mutex<Option<CliError>>);
+        impl KeyStore for Once {
+            fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
+                match self.1.lock().unwrap().take() {
+                    Some(refusal) => Err(refusal),
+                    None => self.0.get(account),
+                }
+            }
+            fn set(&self, account: &str, value: &Secret) -> Result<(), CliError> {
+                self.0.set(account, value)
+            }
+            fn delete(&self, account: &str) -> Result<bool, CliError> {
+                self.0.delete(account)
+            }
+        }
+        let once = Once(keys.clone(), std::sync::Mutex::new(Some(refused())));
+        use_keys(&mut ctx, Arc::new(once));
+        let e = migrate_revoking(&ctx, "adult1", &["first"], &http).unwrap_err();
+        assert_eq!(e.exit_code(), 3, "{e}");
+        assert_eq!(snapshot(dir.path()), before);
+        assert!(http.seen().is_empty());
+        assert!(ctx.outside.keychain.get(&account).unwrap().is_some());
+
+        migrate_revoking(&ctx, "adult1", &["first"], &http).unwrap();
+        assert_eq!(http.seen(), [("held".to_string(), 1)]);
+    }
+
+    /// A sign-in that athenahealth issued and athena does not keep is revoked.
+    #[test]
+    fn a_sign_in_that_is_not_kept_is_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("vault")).unwrap();
+        for refused in ["", "new"] {
+            let http = Endpoint::new(dir.path(), refused);
+            let mut new = session::test_session("wide", "a-1.E-1", Some(REVOKE), 2_000);
+            new.tokens.access_token = "new".into();
+            let e = not_kept(
+                &http,
+                Some(new),
+                CliError::Other("the profile is gone".into()),
+            );
+            assert_eq!(http.seen(), [("new".to_string(), 0)]);
+            assert_eq!(
+                e.message().contains("could not be revoked"),
+                !refused.is_empty()
+            );
+        }
+    }
+
     /// The token of each revocation, and the vault's entries as it was asked
     /// for. The token `refused` is answered 503.
     struct Endpoint<'a> {
@@ -3529,6 +3918,67 @@ mod tests {
         assert_eq!(http.seen(), [("replaced".to_string(), 1)]);
         let now = store.load(&session::key("wide", "a-1.E-1")).unwrap();
         assert_eq!(now.unwrap().tokens.access_token, "new");
+    }
+
+    /// Sign-ins of one profile that overlap: each is stored and indexed under
+    /// the lock by its practice and patient, whatever its label. So of one
+    /// patient the last is kept, with the tokens it replaced revoked, and
+    /// `auth logout --all` and `profiles remove` find every entry.
+    #[test]
+    fn overlapping_sign_ins_leave_nothing_behind() {
+        for removal in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = test_ctx(dir.path());
+            let adult1 = add_profile(&ctx, "adult1");
+            let http = Endpoint::new(dir.path(), "");
+            let store = ctx.sessions(&adult1).unwrap();
+            // All three read the profile before any of them ended.
+            let ended = [
+                ("a-1.E-1", "kid1", "first"),
+                ("a-1.E-1", "kid2", "second"),
+                ("a-1.E-2", "kid2", "third"),
+            ];
+            for (patient, label, token) in ended {
+                let args = ["athena", "auth", "login", "--org", "wide", "--label", label];
+                let cli = Cli::try_parse_from(args).unwrap();
+                let Command::Auth(AuthCmd::Login(args)) = cli.command else {
+                    panic!("not a sign-in")
+                };
+                let mut session = session::test_session("wide", patient, Some(REVOKE), 2_000);
+                session.tokens.access_token = token.into();
+                let outcome = login::Outcome {
+                    session,
+                    relationship: None,
+                    not_granted: Vec::new(),
+                };
+                let practice = Practice::default();
+                let keep = || keep_sign_in(&ctx, &args, &practice, &adult1, &*store, outcome);
+                let kept = ctx.lock().unwrap().hold(keep).unwrap();
+                settle(&http, &kept).unwrap();
+            }
+            assert_eq!(http.seen(), [("first".to_string(), 1)]);
+            assert_eq!(entries(dir.path()).len(), 2);
+            let rows = ctx.index().unwrap().sessions;
+            assert_eq!(rows.len(), 2);
+
+            if removal {
+                let drop_entry = || {
+                    ctx.update(|c| Ok(c.profiles.remove(adult1.name())))
+                        .map(drop)
+                };
+                Host(&ctx, &http).remove_data(&adult1, &drop_entry).unwrap();
+            } else {
+                let (lock, keychain) = (ctx.lock().unwrap(), &*ctx.outside.keychain);
+                for row in &rows {
+                    logout::sign_out(&http, &lock, &*store, keychain, &row.org, &row.patient)
+                        .unwrap();
+                }
+            }
+            assert!(entries(dir.path()).is_empty(), "removal: {removal}");
+            let seen = http.seen();
+            let revoked: Vec<&str> = seen.iter().map(|(token, _)| token.as_str()).collect();
+            assert_eq!(revoked, ["first", "second", "third"]);
+        }
     }
 
     /// `auth reset` clears the one vault every `--config` uses, so it says

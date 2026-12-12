@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pk_cli_auth::token::DEFAULT_SKEW_SECS;
-use pk_cli_auth::vault::{Vault, KEY_UNUSABLE};
+use pk_cli_auth::vault::{Vault, KEY_UNUSABLE, REMEDY_DELETE_ENTRY};
 use pk_cli_config::profile::{ProfileName, StorageName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, Reason};
@@ -102,6 +102,51 @@ pub fn lost_key(e: CliError) -> CliError {
     } else {
         e
     }
+}
+
+/// Whether `e` is that of an entry that can never be read: the vault's key is
+/// lost, or the entry is damaged. A keychain that refused, did not answer or
+/// is out of reach is none of these, whatever its reason: an unanswered dialog
+/// has `CredentialUnreadable` too.
+pub fn never_reads(e: &CliError) -> bool {
+    e.reason() == Some(KEY_UNUSABLE)
+        || [
+            RESET_REMEDY,
+            REMEDY_DELETE_ENTRY,
+            pk_med_smart::remedy::CLEAR_AND_SIGN_IN_AGAIN,
+        ]
+        .iter()
+        .any(|r| e.remedy() == Some(*r))
+}
+
+/// What is stored at an account.
+pub enum Held {
+    Nothing,
+    Session(Box<SmartSession>),
+    /// An entry that can never be read ([`never_reads`]): it can only be
+    /// deleted, with its tokens unrevoked.
+    Lost(CliError),
+}
+
+/// What is stored at `account`, to revoke before it goes. A keychain that
+/// refuses, does not answer or is out of reach is an error, so that nothing is
+/// deleted over it.
+pub fn held(store: &dyn SessionStore, account: &str) -> Result<Held, CliError> {
+    match store.load(account) {
+        Ok(None) => Ok(Held::Nothing),
+        Ok(Some(session)) => Ok(Held::Session(Box::new(session))),
+        Err(e) if never_reads(&e) => Ok(Held::Lost(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Says that an entry went with its tokens unrevoked.
+pub fn warn_lost(e: &CliError) {
+    eprintln!(
+        "warning: a stored sign-in cannot be read, so its tokens are not revoked and lapse on \
+         their own: {}",
+        e.message()
+    );
 }
 
 /// One profile's sign-ins in the vault. Each write reads the profiles in
