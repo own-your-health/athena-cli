@@ -90,9 +90,9 @@ pub fn vault(state_dir: &Path) -> Result<Arc<Vault>, CliError> {
 }
 
 /// The way out of a lost or damaged vault key.
-pub const RESET_REMEDY: &str = "run `athena auth reset`, which removes every profile's sign-ins \
-                                (none can be read without the vault's key), then sign in again \
-                                in each";
+pub const RESET_REMEDY: &str = "run `athena auth reset`, which removes every sign-in and the \
+                                key, for every --config (none can be read without the key), then \
+                                sign in again in each profile";
 
 /// `e`, naming athena's own command when the vault's key is lost. A key that
 /// was only refused or is out of reach is not lost, and its error stays.
