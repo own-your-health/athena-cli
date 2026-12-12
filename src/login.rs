@@ -30,6 +30,7 @@ use pk_med_smart::{begin, discover, LaunchRequest, SmartApp, SmartSession, Smart
 use crate::config::{Practice, ScopeSpelling};
 use crate::env::Environment;
 use crate::session::REVOCATION_ENDPOINT;
+use crate::session::{self, Held};
 use crate::smart::{self, Athenahealth};
 use crate::{BIN, VERSION};
 
@@ -133,7 +134,14 @@ pub fn store_replacing(
     store: &dyn pk_med_smart::SessionStore,
     signed_in: &SmartSession,
 ) -> Result<Option<SmartSession>, CliError> {
-    let previous = crate::session::to_revoke(store, &signed_in.account())?;
+    let previous = match session::held(store, &signed_in.account())? {
+        Held::Nothing => None,
+        Held::Session(old) => Some(*old),
+        Held::Lost(e) => {
+            session::warn_lost(&e);
+            None
+        }
+    };
     store.save(signed_in)?;
     Ok(previous)
 }

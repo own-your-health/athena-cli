@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::http::Http;
 use crate::oauth;
-use crate::session;
+use crate::session::{self, Held};
 
 /// The keychain account v0.2.x used.
 pub fn legacy_account(org: &str, patient: &str) -> String {
@@ -48,6 +48,9 @@ pub struct SignedOut {
     /// Every revocation tried for the patient's items succeeded, and at
     /// least one was tried.
     pub revoked: bool,
+    /// The stored sign-in could never be read: it went with its tokens
+    /// unrevoked, which was said once.
+    pub lost: bool,
     /// The v0.2.x item could not be read or deleted (a denied Keychain
     /// prompt): the patient stays in the index so `auth logout` can retry.
     pub left_behind: Option<CliError>,
@@ -66,7 +69,11 @@ pub fn sign_out(
     org: &str,
     patient: &str,
 ) -> Result<SignedOut, CliError> {
-    let (mut found, revoked) = revoke_and_delete(http, lock, store, &session::key(org, patient))?;
+    let Deleted {
+        mut found,
+        revoked,
+        lost,
+    } = revoke_and_delete(http, lock, store, &session::key(org, patient))?;
     let mut revocations: Vec<bool> = revoked.into_iter().collect();
     let account = legacy_account(org, patient);
     let left_behind = (|| {
@@ -89,6 +96,7 @@ pub fn sign_out(
     Ok(SignedOut {
         credential_removed: found && left_behind.is_none(),
         revoked: !revocations.is_empty() && revocations.iter().all(|ok| *ok),
+        lost,
         left_behind,
     })
 }
@@ -103,50 +111,71 @@ pub fn sign_out_account(
     store: &dyn SessionStore,
     account: &str,
 ) -> Result<SignedOut, CliError> {
-    let (found, revoked) = revoke_and_delete(http, lock, store, account)?;
+    let deleted = revoke_and_delete(http, lock, store, account)?;
     Ok(SignedOut {
-        credential_removed: found,
-        revoked: revoked.unwrap_or(false),
+        credential_removed: deleted.found,
+        revoked: deleted.revoked.unwrap_or(false),
+        lost: deleted.lost,
         left_behind: None,
     })
 }
 
+/// What [`revoke_and_delete`] did.
+struct Deleted {
+    found: bool,
+    /// How the revocation went; `None` when none was tried.
+    revoked: Option<bool>,
+    lost: bool,
+}
+
 /// Revoke the session at `account` if it can be read, then delete it under
-/// `lock`: whether there was one, and how its revocation went (`None` when
-/// none was tried). A keychain that refuses, does not answer or is out of
-/// reach is an error, with nothing revoked or deleted. A session that a
-/// renewal or another sign-in stored after the first read is deleted too, and
-/// revoked once the lock is released.
+/// `lock`. A keychain that refuses, does not answer or is out of reach is an
+/// error, with nothing revoked or deleted. A session that a renewal or another
+/// sign-in stored after the first read is deleted too, and revoked once the
+/// lock is released.
 fn revoke_and_delete(
     http: &dyn Http,
     lock: &RefreshLock,
     store: &dyn SessionStore,
     account: &str,
-) -> Result<(bool, Option<bool>), CliError> {
-    let mut held = session::to_revoke(store, account)?;
-    let mut revoked = held.as_ref().map(|s| revoke_all(http, s));
+) -> Result<Deleted, CliError> {
+    let mut revoked = None;
+    // The access token of the last session revoked.
+    let mut ended = None;
+    if let Held::Session(first) = session::held(store, account)? {
+        revoked = Some(revoke_all(http, &first));
+        ended = Some(first.tokens.access_token.clone());
+    }
     // `forget` deletes twice when another process holds the lock.
     let later = RefCell::new(Vec::new());
-    let any = Cell::new(false);
+    let unread = RefCell::new(None);
+    let found = Cell::new(false);
     let deleted = lock.forget(|| {
-        if let Some(now) = session::to_revoke(store, account)? {
-            later.borrow_mut().push(now);
+        match session::held(store, account)? {
+            Held::Nothing => {}
+            Held::Session(now) => later.borrow_mut().push(now),
+            Held::Lost(e) => *unread.borrow_mut() = Some(e),
         }
-        let found = store.delete(account)?;
-        any.set(any.get() || found);
+        let gone = store.delete(account)?;
+        found.set(found.get() || gone);
         Ok(())
     });
     for now in later.take() {
-        let known = held
-            .as_ref()
-            .is_some_and(|h| h.tokens.access_token == now.tokens.access_token);
-        if !known {
+        if ended.as_ref() != Some(&now.tokens.access_token) {
             revoked = Some(revoke_all(http, &now) && revoked.unwrap_or(true));
-            held = Some(now);
+            ended = Some(now.tokens.access_token.clone());
         }
     }
     deleted?;
-    Ok((any.get(), revoked))
+    let unread = unread.take();
+    if let Some(e) = &unread {
+        session::warn_lost(e);
+    }
+    Ok(Deleted {
+        found: found.get(),
+        revoked,
+        lost: unread.is_some(),
+    })
 }
 
 /// Revoke the refresh and access tokens, best effort.

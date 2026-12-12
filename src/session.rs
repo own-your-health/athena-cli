@@ -119,24 +119,34 @@ pub fn never_reads(e: &CliError) -> bool {
         .any(|r| e.remedy() == Some(*r))
 }
 
-/// The session at `account`, to revoke before it goes: `None` when there is
-/// none, or one that can never be read, which is a warning. Any other failure
-/// is an error, so that nothing is deleted over it.
-pub fn to_revoke(
-    store: &dyn SessionStore,
-    account: &str,
-) -> Result<Option<SmartSession>, CliError> {
-    store.load(account).or_else(|e| {
-        if !never_reads(&e) {
-            return Err(e);
-        }
-        eprintln!(
-            "warning: a stored sign-in cannot be read, so its tokens are not revoked and lapse on \
-             their own: {}",
-            e.message()
-        );
-        Ok(None)
-    })
+/// What is stored at an account.
+pub enum Held {
+    Nothing,
+    Session(Box<SmartSession>),
+    /// An entry that can never be read ([`never_reads`]): it can only be
+    /// deleted, with its tokens unrevoked.
+    Lost(CliError),
+}
+
+/// What is stored at `account`, to revoke before it goes. A keychain that
+/// refuses, does not answer or is out of reach is an error, so that nothing is
+/// deleted over it.
+pub fn held(store: &dyn SessionStore, account: &str) -> Result<Held, CliError> {
+    match store.load(account) {
+        Ok(None) => Ok(Held::Nothing),
+        Ok(Some(session)) => Ok(Held::Session(Box::new(session))),
+        Err(e) if never_reads(&e) => Ok(Held::Lost(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Says that an entry went with its tokens unrevoked.
+pub fn warn_lost(e: &CliError) {
+    eprintln!(
+        "warning: a stored sign-in cannot be read, so its tokens are not revoked and lapse on \
+         their own: {}",
+        e.message()
+    );
 }
 
 /// One profile's sign-ins in the vault. Each write reads the profiles in

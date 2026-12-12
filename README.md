@@ -130,8 +130,12 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 Every command takes `--json`. Every command that uses a sign-in (`auth`,
 `patients`, `records`, `documents`, `api`) takes `--profile <NAME>`; there is
 no default, and a missing or unknown profile is exit 2, listing the ones
-configured. The other commands, `auth reset` among them, refuse it. Exit codes: 0 ok, 2 usage, 3 sign-in needed or refused, 4 not
-found, 5 the practice or network failed, 6 confirmation needed. With
+configured. The other commands, `auth reset` among them, refuse it. Exit codes: 0
+ok, 1 other errors (a denied keychain read among them), 2 usage, 3 sign-in
+needed or refused, or the keychain refused or did not answer, 4 not found, 5
+the practice, the network or the keychain could not be reached, 6
+confirmation needed. A command stopped by a keychain read deletes no sign-in;
+run it again once the keychain answers. With
 `--json` an error prints `{"error": {"code", "message"}}`, and `reason`
 and `remedy` when it has them (`no_client` for a missing client id).
 
