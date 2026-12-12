@@ -220,7 +220,8 @@ labels and browser profiles. Scripts change first:
 - `ATHENA_PROFILE` is not read. Pass `--profile <NAME>`, which v0.6.2 takes too.
 - `profiles add` and `profiles remove` print `profile-change/v1`, not
   `profile-add/v1` and `profile-remove/v1`. Adding a profile that exists is
-  exit 2 (it was 0), and so is removing one that does not (it was 4). A setup
+  exit 2 (it was 0). Removing one that does not is exit 2 with `--force` or at
+  a terminal (it was 4), and exit 6 from a script without `--force`. A setup
   step that may run twice checks `profiles list --json` first, and adds only
   a name that is not in it.
 

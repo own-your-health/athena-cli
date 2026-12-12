@@ -26,7 +26,11 @@ on this repository. Please do not open a public issue.
 - **Removal**: `profiles remove` deletes the browser profile, then revokes and
   deletes the sign-ins, then drops the profile. With the vault's key lost or
   refused, or Chrome open on the profile, it changes nothing. `auth logout`
-  revokes and deletes sign-ins and leaves the browser profile. `profiles
+  revokes and deletes sign-ins and leaves the browser profile. A keychain
+  that denies the read, does not answer or is out of reach stops it, and a
+  new sign-in, with nothing revoked or deleted; only a sign-in that can never
+  be read, its key lost or the entry damaged, is deleted unrevoked, with a
+  warning. A sign-in stored while one of these runs is revoked too. `profiles
   leftovers` lists what no profile in the config has, and `--remove` revokes
   each sign-in it can read before deleting it. One that cannot be revoked is
   deleted all the same, with a warning, and its tokens lapse on their own.

@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pk_cli_auth::token::DEFAULT_SKEW_SECS;
-use pk_cli_auth::vault::{Vault, KEY_UNUSABLE};
+use pk_cli_auth::vault::{Vault, KEY_UNUSABLE, REMEDY_DELETE_ENTRY};
 use pk_cli_config::profile::{ProfileName, StorageName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, Reason};
@@ -102,6 +102,41 @@ pub fn lost_key(e: CliError) -> CliError {
     } else {
         e
     }
+}
+
+/// Whether `e` is that of an entry that can never be read: the vault's key is
+/// lost, or the entry is damaged. A keychain that refused, did not answer or
+/// is out of reach is none of these, whatever its reason: an unanswered dialog
+/// has `CredentialUnreadable` too.
+pub fn never_reads(e: &CliError) -> bool {
+    e.reason() == Some(KEY_UNUSABLE)
+        || [
+            RESET_REMEDY,
+            REMEDY_DELETE_ENTRY,
+            pk_med_smart::remedy::CLEAR_AND_SIGN_IN_AGAIN,
+        ]
+        .iter()
+        .any(|r| e.remedy() == Some(*r))
+}
+
+/// The session at `account`, to revoke before it goes: `None` when there is
+/// none, or one that can never be read, which is a warning. Any other failure
+/// is an error, so that nothing is deleted over it.
+pub fn to_revoke(
+    store: &dyn SessionStore,
+    account: &str,
+) -> Result<Option<SmartSession>, CliError> {
+    store.load(account).or_else(|e| {
+        if !never_reads(&e) {
+            return Err(e);
+        }
+        eprintln!(
+            "warning: a stored sign-in cannot be read, so its tokens are not revoked and lapse on \
+             their own: {}",
+            e.message()
+        );
+        Ok(None)
+    })
 }
 
 /// One profile's sign-ins in the vault. Each write reads the profiles in

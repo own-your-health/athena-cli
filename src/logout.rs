@@ -2,6 +2,7 @@
 //! sign-in, and do the same for a v0.2.x item at `<org>/<patient>`. Since
 //! v0.3.0 nothing else reaches that item.
 
+use std::cell::{Cell, RefCell};
 use std::fmt;
 
 use pk_cli_auth::refresh_lock::RefreshLock;
@@ -110,21 +111,42 @@ pub fn sign_out_account(
     })
 }
 
-/// Revoke the session at `account` if it reads, then delete it under
+/// Revoke the session at `account` if it can be read, then delete it under
 /// `lock`: whether there was one, and how its revocation went (`None` when
-/// none was tried).
+/// none was tried). A keychain that refuses, does not answer or is out of
+/// reach is an error, with nothing revoked or deleted. A session that a
+/// renewal or another sign-in stored after the first read is deleted too, and
+/// revoked once the lock is released.
 fn revoke_and_delete(
     http: &dyn Http,
     lock: &RefreshLock,
     store: &dyn SessionStore,
     account: &str,
 ) -> Result<(bool, Option<bool>), CliError> {
-    let revoked = match store.load(account) {
-        Ok(Some(stored)) => Some(revoke_all(http, &stored)),
-        _ => None,
-    };
-    let found = lock.forget(|| store.delete(account))?;
-    Ok((found, revoked))
+    let mut held = session::to_revoke(store, account)?;
+    let mut revoked = held.as_ref().map(|s| revoke_all(http, s));
+    // `forget` deletes twice when another process holds the lock.
+    let later = RefCell::new(Vec::new());
+    let any = Cell::new(false);
+    let deleted = lock.forget(|| {
+        if let Some(now) = session::to_revoke(store, account)? {
+            later.borrow_mut().push(now);
+        }
+        let found = store.delete(account)?;
+        any.set(any.get() || found);
+        Ok(())
+    });
+    for now in later.take() {
+        let known = held
+            .as_ref()
+            .is_some_and(|h| h.tokens.access_token == now.tokens.access_token);
+        if !known {
+            revoked = Some(revoke_all(http, &now) && revoked.unwrap_or(true));
+            held = Some(now);
+        }
+    }
+    deleted?;
+    Ok((any.get(), revoked))
 }
 
 /// Revoke the refresh and access tokens, best effort.

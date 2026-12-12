@@ -133,7 +133,7 @@ pub fn store_replacing(
     store: &dyn pk_med_smart::SessionStore,
     signed_in: &SmartSession,
 ) -> Result<Option<SmartSession>, CliError> {
-    let previous = store.load(&signed_in.account()).ok().flatten();
+    let previous = crate::session::to_revoke(store, &signed_in.account())?;
     store.save(signed_in)?;
     Ok(previous)
 }
