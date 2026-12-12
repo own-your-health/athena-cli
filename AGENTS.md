@@ -17,9 +17,9 @@ from [cli-common](https://github.com/piekstra/cli-common).
 | `src/directory.rs` | athenahealth's FHIR base URL Bundle: download, the cut-down local copy, search |
 | `src/smart.rs` | athenahealth's `VendorQuirks` (none beyond the defaults), the scopes, granted types, `self` or `proxy` |
 | `src/oauth.rs` | token revocation for `auth logout` |
-| `src/logout.rs` | `auth logout` for one patient: revoke and delete its sign-in and a v0.2.x item (`LegacyItems` is the test seam) |
+| `src/logout.rs` | `auth logout` for one patient: revoke and delete its sign-in and a v0.2.x item (a `KeyStore`, so a test gives it one in memory) |
 | `src/login.rs` | one sign-in through `pk_med_smart` (discover, begin, exchange), the "Log in with athenahealth" start page on a loopback port of its own, and storing a sign-in that replaces another (`store_replacing`, which revokes the tokens the old one held alone: nothing, when both copies are one renewed grant) |
-| `src/session.rs` | each profile's `SmartSession`s in athena's vault (entry `<profile>/<org>/<patient>`), the login fingerprint, the 90-day horizon, and the session index (`sessions.v2.json`, one entry per profile, org and patient, written under `.sessions.lock`; v0.3.x's `sessions.json` is imported, never written) |
+| `src/session.rs` | each profile's `SmartSession`s in athena's vault (entry `<storage name>/<org>/<patient>`), the login fingerprint, the 90-day horizon, and the session index (`sessions.v2.json`, one entry per profile, org and patient, written under `.sessions.lock`; v0.3.x's `sessions.json` is imported, never written) |
 | `src/fhir.rs` | the read client: `pk_med_fhir::FhirClient` with athenahealth's `RetryPolicy`, the `Live` bearer source renewing through `pk_med_smart::Renewer`, and the circuit breaker |
 | `src/export.rs` | the export plan: searches, referenced reads, `Binary` after its parent, skips |
 | `src/stream.rs` | `pk-med-records`' `records-stream/v1` writer and DTOs, re-exported, and athena's header |
@@ -29,14 +29,15 @@ from [cli-common](https://github.com/piekstra/cli-common).
 | `tests/support/mock.rs` | a mock athenahealth practice on 127.0.0.1 (also `make mock`) |
 | `docs/api.md` | athenahealth's behaviour and traps, quoted; read before changing sign-in or export |
 
-medical-common is pinned at v0.6.12, on the same cli-common tag (v0.37.5).
+medical-common is pinned at v0.6.16, on the same cli-common tag (v0.55.0).
 From `pk-med-smart`: discovery, the scope set, the launch (`begin`, with the
 OpenID nonce) and the code exchange, `SmartSession`, `ProfileSessions` (a
 profile's sessions in the vault) and `migrate_sessions`, `SignInWindow`
 (feature `browser`: the profile's own Chrome profile), and `Renewer`, which
 renews under the refresh lock and stamps a refused grant as `refused_at`.
 From cli-common: `pk_cli_config::profile` (`--profile`, `Profiles`,
-`profile-list/v1`), `pk_cli_auth::vault` and
+`profile-list/v1`, and the `profiles` commands over `cli::Host`),
+`pk_cli_auth::vault` and
 `pk_cli_browser::forget_named_profile`. From `pk-med-fhir`: `FhirClient` (retries, the bearer
 source, same-origin paging and `Binary`, statuses to errors), `RawResource`
 and `outcome::status_error`. From `pk-med-records`: the stream writer, its
@@ -75,16 +76,27 @@ Medical records are the most sensitive data a household has.
 
 ## Credentials
 
-- A login profile (`--profile`, `ATHENA_PROFILE`) is one person's
+- A login profile (`--profile`) is one person's
   athenahealth login. Every command that uses a sign-in resolves it with
-  `pk_cli_config::profile::resolve` before the Keychain or the network: no
-  default, and a missing or unknown one is exit 2. `orgs`, `profiles`,
-  `config` and `info` refuse the flag (exit 2) and ignore `ATHENA_PROFILE`;
-  `profiles remove|migrate` name theirs as `NAME`. Profile names are the household's own and
+  `pk_med_records::require_profile` before the Keychain or the network: no
+  variable, no default, and a missing or unknown one is exit 2. `orgs`, `profiles`,
+  `config`, `info`, `auth reset` and the rest refuse the flag (exit 2);
+  `profiles remove|migrate` name theirs as `NAME`. A new command goes into the
+  table in `tests/profile_required.rs`. Profile names are the household's own and
   stay in local config; athena keeps no settings in them (the sign-ins are in
   the index).
+- Everything kept for a profile is keyed by its storage name
+  (`StoredProfile::storage`), never its name: pass `&StoredProfile` on, and use
+  `name()` in messages only. A rename is one config write.
+- Every write of a sign-in holds the refresh lock and checks that the profile
+  is still there (`ProfileSessions::save`). Every removal goes through
+  `RefreshLock::forget`, `auth reset` too, so a renewal that is finishing
+  cannot put a sign-in back.
+- `profiles migrate` writes in the order that lets it stop anywhere and be run
+  again (`cli::migrate_with`); `cli::half_moved` finds one that stopped.
+- The config is written through `ConfigStore::update` only.
 - One vault entry per (profile, practice profile, patient), named
-  `<profile>/<org>/<patient>`: a `pk_med_smart::SmartSession` (the tokens,
+  `<storage name>/<org>/<patient>`: a `pk_med_smart::SmartSession` (the tokens,
   the granted scope, the endpoints they belong to, `refused_at`, and
   athenahealth's revocation endpoint in `extra`), encrypted in
   `~/.config/athena/vault/` under one Keychain item, the vault's key
@@ -130,6 +142,11 @@ Medical records are the most sensitive data a household has.
 
 - `tests/mock_flow.rs`: sign-in as a caregiver, export, renewal, revoked and
   cancelled sign-ins, outages, documents, against the mock in-process.
+- `tests/profile_required.rs`: every command's login, from medical-common's
+  shared command table.
+- `tests/fixtures/written-by-v0.6.2.json`: a config, index, vault and keychain
+  item v0.6.2's own code wrote. `src/cli.rs` and `tests/mock_flow.rs` check
+  that they work with no new sign-in.
 - `tests/cli_surface.rs`: the binary's help, exit codes, JSON errors, `info`,
   completions, config, profiles and `--profile`, and the checks before the
   Keychain.

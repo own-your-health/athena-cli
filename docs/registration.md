@@ -183,10 +183,9 @@ Overview][onboarding] page. With the Preview client id configured:
 
 ```sh
 athena profiles add sandbox
-export ATHENA_PROFILE=sandbox
-athena auth login --org sandbox --label sandbox
-athena auth status --json
-athena records export --patient sandbox --ndjson | head -c 300
+athena --profile sandbox auth login --org sandbox --label sandbox
+athena --profile sandbox auth status --json
+athena --profile sandbox records export --patient sandbox --ndjson | head -c 300
 ```
 
 A new client id can take up to 18 hours to work ([How long it takes](#how-long-it-takes)).

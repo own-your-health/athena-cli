@@ -5,29 +5,14 @@
 use std::fmt;
 
 use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_auth::vault::KeyStore;
 use pk_cli_core::CliError;
-use pk_cli_secrets::{CredentialStore, Secret};
 use pk_med_smart::{SessionStore, SmartSession};
 use serde::Deserialize;
 
 use crate::http::Http;
 use crate::oauth;
 use crate::session;
-
-/// The two keychain operations a v0.2.x item needs, as a seam for tests.
-pub trait LegacyItems {
-    fn get(&self, account: &str) -> Result<Option<Secret>, CliError>;
-    fn delete(&self, account: &str) -> Result<bool, CliError>;
-}
-
-impl LegacyItems for CredentialStore {
-    fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
-        CredentialStore::get(self, account)
-    }
-    fn delete(&self, account: &str) -> Result<bool, CliError> {
-        CredentialStore::delete(self, account)
-    }
-}
 
 /// The keychain account v0.2.x used.
 pub fn legacy_account(org: &str, patient: &str) -> String {
@@ -76,7 +61,7 @@ pub fn sign_out(
     http: &dyn Http,
     lock: &RefreshLock,
     store: &dyn SessionStore,
-    legacy: &dyn LegacyItems,
+    legacy: &dyn KeyStore,
     org: &str,
     patient: &str,
 ) -> Result<SignedOut, CliError> {
@@ -164,7 +149,7 @@ pub(crate) fn revoke_all(http: &dyn Http, stored: &SmartSession) -> bool {
 /// whole grant when either of its tokens is revoked; the dropped access token
 /// lapses within the hour. Otherwise each token `kept` does not also hold is
 /// revoked. `None` when there is nothing to revoke.
-pub(crate) fn revoke_replaced(
+pub fn revoke_replaced(
     http: &dyn Http,
     kept: &SmartSession,
     dropped: &SmartSession,
@@ -285,11 +270,15 @@ mod tests {
     #[test]
     fn a_vault_entry_the_index_does_not_name_is_revoked_and_deleted_as_listed() {
         use pk_cli_auth::vault::{MemoryKeys, Vault};
-        use pk_cli_config::profile::ProfileName;
+        use pk_cli_config::profile::{ProfileName, Profiles};
         use pk_med_smart::ProfileSessions;
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(MemoryKeys::new(), dir.path().join("vault"));
-        let sessions = ProfileSessions::new(&vault, ProfileName::parse("adult1").unwrap());
+        let mut profiles = Profiles::new();
+        let adult1 = ProfileName::parse("adult1").unwrap();
+        profiles.add(adult1.clone());
+        let adult1 = profiles.stored(&adult1).unwrap();
+        let sessions = ProfileSessions::new(&vault, adult1, move || Ok(profiles.clone()));
         // A patient id with a slash, which the account escapes.
         let mut stored = signed_in(Some("refresh-1"), "access-1");
         stored.patient = Some("a-1/E-1".into());

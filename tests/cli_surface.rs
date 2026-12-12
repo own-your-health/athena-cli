@@ -26,25 +26,24 @@ fn athena(home: &std::path::Path) -> Command {
         .env("HOME", home)
         .env("ATHENA_KEYCHAIN_SERVICE", "piekstra.athena.hermetic-tests")
         .env_remove("ATHENA_CONFIG")
-        .env_remove("ATHENA_PROFILE")
         .env_remove("NO_COLOR");
     cmd
 }
 
-/// The binary as profile `adult1`, through ATHENA_PROFILE.
+/// The binary as profile `adult1`.
 fn athena_as(home: &std::path::Path) -> Command {
     let mut cmd = athena(home);
-    cmd.env("ATHENA_PROFILE", "adult1");
+    cmd.args(["--profile", "adult1"]);
     cmd
 }
 
-/// A fresh home with profile `adult1` configured.
+/// A fresh home with profile `adult1` configured by an earlier athena, its
+/// index rows and vault entries under its name.
 fn profiled() -> std::path::PathBuf {
     let home = tmp();
-    athena(&home)
-        .args(["profiles", "add", "adult1"])
-        .assert()
-        .success();
+    std::fs::create_dir_all(home.join("athena")).unwrap();
+    let config = r#"{"profiles":{"adult1":{}}}"#;
+    std::fs::write(home.join("athena/config.json"), config).unwrap();
     home
 }
 
@@ -836,106 +835,6 @@ fn org_and_patient_items_read_as_the_profiles_dtos() {
 }
 
 #[test]
-fn every_command_that_uses_a_sign_in_needs_a_configured_profile() {
-    let commands: [&[&str]; 9] = [
-        &["--json", "auth", "login", "--org", "sandbox"],
-        &["--json", "auth", "status"],
-        &["--json", "auth", "logout"],
-        &[
-            "--json", "auth", "relabel", "--org", "clinic", "--from", "a", "--to", "b",
-        ],
-        &["--json", "patients", "list"],
-        &["--json", "records", "export", "--ndjson"],
-        &["--json", "documents", "list"],
-        &["--json", "documents", "download", "--all", "-o", "out/"],
-        &["--json", "api", "GET", "Patient/x"],
-    ];
-    // None configured: the remedy is `profiles add`.
-    let home = tmp();
-    for args in commands {
-        let (code, v, err) = run(&home, args);
-        assert_eq!(code, 2, "{args:?}: {v} {err}");
-        let message = v["error"]["message"].as_str().unwrap_or(&err).to_string();
-        assert!(
-            message.contains("--profile <NAME>") && message.contains("ATHENA_PROFILE"),
-            "{args:?}: {message}"
-        );
-    }
-    // Configured, but none named, an empty ATHENA_PROFILE, or an unknown one.
-    let home = profiled();
-    for args in commands {
-        let (code, v, err) = run(&home, args);
-        assert_eq!(code, 2, "{args:?}: {err}");
-        let message = v["error"]["message"].as_str().unwrap_or(&err).to_string();
-        assert!(
-            message.contains("configured: adult1"),
-            "{args:?}: {message}"
-        );
-        let out = athena(&home)
-            .env("ATHENA_PROFILE", "")
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        let mut with_flag = vec!["--profile", "adult9"];
-        with_flag.extend_from_slice(args);
-        let (code, v, err) = run(&home, &with_flag);
-        assert_eq!(code, 2, "{args:?}: {err}");
-        let message = v["error"]["message"].as_str().unwrap_or(&err).to_string();
-        assert!(
-            message.contains("no profile `adult9`"),
-            "{args:?}: {message}"
-        );
-    }
-    assert!(!home.join("out").exists());
-    // The flag works after the subcommand too, and wins over the environment.
-    let (code, v, _) = run(&home, &["--json", "auth", "status", "--profile", "adult1"]);
-    assert_eq!(code, 0, "{v}");
-    let out = athena(&home)
-        .env("ATHENA_PROFILE", "adult9")
-        .args(["--json", "--profile", "adult1", "auth", "status"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0));
-    // Commands that use no sign-in take none: the flag is refused, and
-    // ATHENA_PROFILE is left alone.
-    for args in [
-        &["--json", "orgs", "list"][..],
-        &["--json", "profiles", "list"][..],
-        &["info"][..],
-        &["--json", "config", "show"][..],
-        &["--json", "registration"][..],
-    ] {
-        let out = athena(&home)
-            .env("ATHENA_PROFILE", "adult9")
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(0), "{args:?}");
-        let mut with_flag = vec!["--profile", "adult1"];
-        with_flag.extend_from_slice(args);
-        let (code, _, err) = run(&home, &with_flag);
-        assert_eq!(code, 2, "{args:?}: {err}");
-    }
-    let (code, v, _) = run(
-        &home,
-        &[
-            "--json",
-            "--profile",
-            "adult1",
-            "profiles",
-            "remove",
-            "adult1",
-            "--force",
-        ],
-    );
-    assert_eq!(code, 2, "{v}");
-    assert!(v["error"]["message"].as_str().unwrap().contains("NAME"));
-    let (_, v, _) = run(&home, &["--json", "profiles", "list"]);
-    assert_eq!(v["profiles"], serde_json::json!([{"name": "adult1"}]));
-}
-
-#[test]
 fn profiles_are_added_listed_and_removed() {
     let home = tmp();
     let (code, v, _) = run(&home, &["--json", "profiles", "list"]);
@@ -946,10 +845,10 @@ fn profiles_are_added_listed_and_removed() {
     );
     let (code, v, _) = run(&home, &["--json", "profiles", "add", "adult2"]);
     assert_eq!(code, 0, "{v}");
-    assert_eq!(v["schema"], "profile-add/v1");
-    assert_eq!(v["added"], true);
-    let (_, v, _) = run(&home, &["--json", "profiles", "add", "adult2"]);
-    assert_eq!(v["added"], false);
+    assert_eq!(v["schema"], "profile-change/v1");
+    assert_eq!(v["action"], "added");
+    let (code, _, err) = run(&home, &["profiles", "add", "adult2"]);
+    assert_eq!(code, 2, "{err}");
     run(&home, &["--json", "profiles", "add", "adult1"]);
     for bad in ["Adult1", "a b", "-x", ""] {
         let (code, _, _) = run(&home, &["--json", "profiles", "add", bad]);
@@ -980,16 +879,15 @@ fn profiles_are_added_listed_and_removed() {
         &["--json", "profiles", "remove", "adult2", "--force"],
     );
     assert_eq!(code, 0, "{err}");
-    assert_eq!(v["schema"], "profile-remove/v1");
-    assert_eq!(v["signed_out"], 0);
-    assert_eq!(v["browser_profile_removed"], false);
+    assert_eq!(v["schema"], "profile-change/v1");
+    assert_eq!(v["action"], "removed");
     let (_, v, _) = run(&home, &["--json", "profiles", "list"]);
     assert_eq!(v["profiles"], serde_json::json!([{"name": "adult1"}]));
     let (code, _, _) = run(
         &home,
         &["--json", "profiles", "remove", "adult2", "--force"],
     );
-    assert_eq!(code, 4);
+    assert_eq!(code, 2);
 }
 
 #[test]
@@ -1070,4 +968,101 @@ fn sign_ins_from_before_profiles_are_listed_and_moved_by_name() {
     let (code, _, _) = run_as(&home, &["--json", "auth", "status"]);
     assert_eq!(code, 0);
     assert!(!state.join("sessions.v2.json").exists());
+}
+
+/// What v0.6.2 wrote lists under the same names, with no sign-in and no
+/// keychain read: only the config and the index are read here.
+#[test]
+fn what_v0_6_2_wrote_lists_as_it_did() {
+    let home = tmp();
+    let old: Value = serde_json::from_str(include_str!("fixtures/written-by-v0.6.2.json")).unwrap();
+    std::fs::create_dir_all(home.join("athena")).unwrap();
+    let write = |file: &str, v: &Value| {
+        std::fs::write(home.join("athena").join(file), v.to_string()).unwrap();
+    };
+    write("config.json", &old["config"]);
+    write("sessions.v2.json", &old["index"]);
+    let (_, v, _) = run(&home, &["--json", "profiles", "list"]);
+    assert_eq!(
+        v["profiles"],
+        serde_json::json!([{"name": "adult1"}, {"name": "adult2"}])
+    );
+    assert_eq!(v["unassigned"][0]["label"], "kid3");
+    let labels = |profile: &str| {
+        let (code, v, _) = run(&home, &["--json", "--profile", profile, "patients", "list"]);
+        assert_eq!(code, 0);
+        let items = v["items"].as_array().unwrap().clone();
+        items
+            .iter()
+            .map(|p| p["label"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels("adult1"), ["kid1", "kid2"]);
+    assert_eq!(labels("adult2"), ["kid1"]);
+    let (code, _, err) = run(&home, &["profiles", "rename", "adult1", "home"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(labels("home"), ["kid1", "kid2"]);
+}
+
+/// Every command that changes the config goes through `ConfigStore`: the
+/// file stays owner-only and keeps the key that keeps an older athena out,
+/// and changes made at the same time all land.
+#[test]
+fn the_config_is_written_only_through_the_config_store() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tmp();
+    let path = home.join("athena/config.json");
+    let (code, _, err) = run(&home, &["profiles", "add", "adult1"]);
+    assert_eq!(code, 0, "{err}");
+    for args in [
+        &[
+            "config",
+            "set",
+            "client-id",
+            "0oaEXAMPLE",
+            "--env",
+            "preview",
+        ][..],
+        &["config", "set", "redirect-ports", "47816"],
+        &["config", "set", "scope-version", "v1"],
+        &["config", "set", "practice", "clinic", "--name", "Clinic"],
+        &["config", "unset", "client-id", "--env", "preview"],
+        &["config", "unset", "redirect-ports"],
+        &["config", "unset", "scope-version"],
+        &["config", "unset", "practice", "clinic"],
+        &["profiles", "add", "adult2"],
+        &["profiles", "rename", "adult2", "home"],
+        &["profiles", "remove", "home", "--force"],
+    ] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (code, _, err) = run(&home, args);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let newer = pk_cli_config::profile::NEWER_KEY;
+        assert!(config["profiles"].get(newer).is_some(), "{args:?}");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{args:?}");
+    }
+    let practices: Vec<String> = (0..8).map(|n| format!("clinic{n}")).collect();
+    std::thread::scope(|s| {
+        for slug in &practices {
+            let home = &home;
+            s.spawn(move || assert_eq!(run(home, &["config", "set", "practice", slug]).0, 0));
+        }
+    });
+    let (_, v, _) = run(&home, &["--json", "config", "show"]);
+    for slug in &practices {
+        assert!(v["practices"].get(slug).is_some(), "{slug} was lost");
+    }
+}
+
+/// `auth reset` is every profile's: it asks first, or needs --force, and
+/// takes no `--profile`.
+#[test]
+fn auth_reset_needs_force_without_a_terminal() {
+    let home = profiled();
+    let (code, v, _) = run(&home, &["--json", "auth", "reset"]);
+    assert_eq!(code, 6);
+    assert_eq!(v["error"]["code"], "confirmation_required");
+    assert_eq!(run_as(&home, &["auth", "reset", "--force"]).0, 2);
 }

@@ -115,7 +115,7 @@ closed is lost: a later process cannot exchange it, since its PKCE verifier
 lived only in the one that started the sign-in.
 
 From v0.4.0 the start page opens in the login profile's own Chrome profile
-(`pk_med_smart::SignInWindow::open_at`, `browser-profile-<profile>` under
+(`pk_med_smart::SignInWindow::open_at`, `browser-profile-<storage name>` under
 athena's data directory), not the default browser. athenahealth's login widget
 keeps a login session, which "expires after 10 minutes of idle time"
 ([Additional OAuth Endpoints][oauth-extra]), so a browser where one login is
@@ -272,7 +272,7 @@ From the [Token Endpoint][token] page:
   provided to the authorize endpoint".
 
 A sign-in is one `pk_med_smart::SmartSession` in athena's vault
-(`pk_cli_auth::vault`, entry `<profile>/<org>/<patient>`, under one Keychain
+(`pk_cli_auth::vault`, entry `<storage name>/<org>/<patient>`, under one Keychain
 item, `vault-key`). It keeps a refresh token until a token answer carries a
 new one, and `tokens.obtained_at` is the last grant, so athena reports the
 90-day horizon as `signin_expires_at` from it. `pk_med_smart::Renewer` runs
@@ -338,8 +338,17 @@ again after the upgrade), both copies are read first, and the one the move
 does not keep is revoked (`replaced.revoked`); that is the only request a
 move sends.
 
+A move can stop anywhere and be run again with the same command. It adds the
+profile, then for each sign-in stores the copy, deletes the item and, last,
+gives the index row its profile. Until then the row is in no profile while
+the vault may hold the only copy, so `profiles migrate` into another profile
+and `profiles remove` of this one are refused (exit 2) and name the command
+that finishes the move. One gap is left: a stop between the move and the
+revocation of the copy it replaced leaves that copy's tokens live until they
+lapse.
+
 The index of sign-ins is `sessions.v2.json` (`"version": 2`), one entry per
-profile, practice profile and patient, written under its own lock
+profile (its storage name), practice profile and patient, written under its own lock
 (`.sessions.lock`) by every command that changes it, so two sign-ins
 finishing at once both stand. v0.4.0 reads v0.3.x's `sessions.json` until
 the new file exists, its sign-ins in no profile, and never writes it: a
@@ -348,9 +357,12 @@ sign-ins v0.4.0 holds. An index of a newer version is refused.
 
 `profiles remove` signs out each of the profile's sign-ins the way `auth
 logout` does, revoking first, including any entry in the vault the index
-does not list. `profile-remove/v1` counts them in `signed_out`, those
-revoked in `revoked`, and the vault entries the index did not list in
-`not_in_index`.
+does not list, and says on stderr how many it signed out and revoked. Finding
+those entries takes the vault's key, since their names are sealed with it. So
+the key is read first, and when it is lost or refused nothing has changed.
+`auth reset` is the way out of a lost key. The index could name most entries
+without it, but not the ones it does not list, and while any entry is left
+the vault makes no new key and no sign-in can be stored.
 
 ## FHIR R4
 

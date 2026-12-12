@@ -1,0 +1,75 @@
+{
+  "synthetic": "Written by athena v0.6.2's own code (profiles migrate, its session store and index) with dummy values, sealed with the dummy key in vault_key. keychain holds the v0.3.x item of the sign-in that is in no profile, as base64.",
+  "config": {
+    "client_ids": {
+      "custom": "mock-client"
+    },
+    "practices": {
+      "wide": {
+        "name": "Every practice",
+        "environment": "custom",
+        "fhir_base": "http://127.0.0.1:9/fhir/r4"
+      }
+    },
+    "profiles": {
+      "adult1": {},
+      "adult2": {}
+    }
+  },
+  "index": {
+    "version": 2,
+    "sessions": [
+      {
+        "profile": "adult1",
+        "org": "wide",
+        "patient": "a-900001.E-1001",
+        "label": "kid1",
+        "relationship": "self",
+        "environment": "custom",
+        "fhir_base": "http://127.0.0.1:9/fhir/r4",
+        "stored_at": "2026-01-01T00:00:00Z",
+        "login": "e0ad5119e0e2"
+      },
+      {
+        "profile": "adult1",
+        "org": "wide",
+        "patient": "a-900001.E-1002",
+        "label": "kid2",
+        "relationship": "self",
+        "environment": "custom",
+        "fhir_base": "http://127.0.0.1:9/fhir/r4",
+        "stored_at": "2026-01-01T00:00:00Z",
+        "login": "e0ad5119e0e2"
+      },
+      {
+        "org": "wide",
+        "patient": "a-900001.E-1003",
+        "label": "kid3",
+        "relationship": "self",
+        "environment": "custom",
+        "fhir_base": "http://127.0.0.1:9/fhir/r4",
+        "stored_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "profile": "adult2",
+        "org": "wide",
+        "patient": "a-900001.E-1001",
+        "label": "kid1",
+        "relationship": "self",
+        "environment": "custom",
+        "fhir_base": "http://127.0.0.1:9/fhir/r4",
+        "stored_at": "2026-01-01T00:00:00Z",
+        "login": "975ac6bade69"
+      }
+    ]
+  },
+  "vault_key": "{\"format\":1,\"key\":\"abababababababababababababababababababababababababababababababab\"}",
+  "vault": {
+    "34ae9f38278f7e5bdcd5280a7514cfaaf67f717c5949e5a420bb2ac90bc0651a.pkv": "UEtWMZhvjSAykjkcQ5+J+rKxyecjCi/Q5LCa1rbbD+XtYfjjbRCzVCCQcBVSIHzQJVYo0oxI8WMqJcWYMTqU/bVsU7LzN615Jvu5Elt2oGHD9WC74BmrKgp1G+MKDNScqxF25szMoJTB6htj7a0z5/pEpumroXzqWLilz3mrlrF/yDx+QYGZiDP4SNkP7FPs86KZskUZxfbSxrNnBRGqCk7MBcEAWfY0OtE/JTv5rxs8Mg8cIguvlvhPtJU0Etf6S69JG+76fzx4nwGPSm3szpWvXUtMccibDGfO2YaBenNNOMbEwIMW+j6OoMWMxKw9nz058B/AZ67rHnTKlu0dpEvDswZYK2USxBEFjCAFuVqTT0Mz90e45Q6O8UvmJPvCVwc3HqJxQI4zUsHD0Y7CUKTW8CC1G32QerXZNCLGJUcFShxfT7xR+x9AvGNQXfJMFekuQuqJujF89UUTajEzy72+Q/qmQ+4Z6ud5d2DyCv0T/tHwKg6Y+a3P93RqvscsDvik6+n5WUNZGh7+iMarBF+IcBxcffsjqleSDKZ+pDKEAmln8Q2rD6X1xToff5VPLgpbKMBSzG1XMlYWPeszZ7g2i0Eu6vQoUFZaeE1qfhg57GKdJl6SEEdlxDt5ks+l1+LLqCA8J8f6TkghHLcmUsijIgyXNC9YwoMNUcLmKqFujowQKY3yNYsUhgrunwik4NUP9/JdWg6g5NkepR72h8GIThJusAU5xqJbjTHqhuraWOE1urarMtAsd5EPA2WPQr7YEWe3dBi7jFyBYnAdk0f0arnyu3brrCiqrPqJ8qx3rFEVUjSJZgIjss70rrL+8AVSqkQd2BCkp9nu6DqyLU0mFdLlhvkt5mhaBKRH5hlIB4OXBCbxb5PY3dxr4twO7Lr8AnrKnX4=",
+    "ce553ef3a7db8cea89ac81a7adcdcd4fff3e412a3af87c6800bb4a34dffab8a1.pkv": "UEtWMStdXtiplQWm8Y4v09qukA9KkNRGQOVfc1+iafXf/E3w8UfkU6u7OiNNK62ZoHvG9wleKd1z01b+PfL7a8rQ1cMIg++3hGVAvp86LxHhQ4QSi/S69ChYk+muqoOiKOKuK9bc7aKv6K+FyyuZ554je2SKIDOsH5qjEIQOdcB1F/sfyGjijPbW+KpwYYjp/T9Nn6jPgVUgZtqT8gZZjFU+kAY7qTCcVkt5m/9ZusS4+TvHE6fTrdlg+G7IQHu/5XPSBF1g3iiQvUuDpHrFs0ZNkTnJKkXgB5+6NYfSYYo3HKTKkwR0AeR6Rv4CR98t21O83bM+8juXPa+bp1WTnN59qBisaGnuo2ADFphJ9JdlM9GL0QqqZy8REtagqGIGtdeI0gYsvCfr72+Uh2V45F0c2vmBJtRc3X5CrJodNiBadkHND9gXSbylTiOFRNhgK+VR4SLZ+Qg4A9SmYyMgsvGx5WUcPx2qVkrZtF+ikkmpuKgpm4rBDD0TErBbjz/3U3VM3Vg1BRGfeJuRB+9UJ/Eq09b1HqW4tQsBCgxHpkLwOazPUQKgCxXV/MD8TVeNynxv4zd1M+su7mE9RQZ59Qz7VuEdHc82zmsczWG+SEDdI95nimPveV7I4xlhJbNhL9ZxrU2JAl9Rwdc1bI0fe927GAH8C2W0ual4qUTGs+LRV7jVg9j+DObOd6oxoSfqG7lWykVASe0Q9H3lxJnhtwrPn8ocvxjvQBBTdd1LibMspeU9lDhzsWyodK2/WihlnVlXs3zHPqvlE+E7V+6rC7/4Qt00g0utYlWxsoSSJuwcxtYqzhxQlxWPtGbiaaSQ0v3e+JVXUQlJ9eA/VnyI9/Ne/LyV3xoY0thS+ERUnBDCLb2F3vOEf15a0etLtlxetLGyWESyjBA=",
+    "dcf66d34622800e82e18ec8b484fc98000c24dc62c5afecef3041e68c2be7bed.pkv": "UEtWMdRfGIlA+jjrb+KhQ/dQG1sM2w3BIHyJ6kVmjGXP6NWutp7jMkPvDzv+1FOjZgyOyy9gpi1G26oJPhQpxhveS5mtg4LfIQOSYX6YdBkTWyfNlbVEvHcotWmjOYSK96IhCmKhHjIggSOWAfBpS+E1UPjZ7/rfuH4C/F4XzCKcDLwzde4TVBqWwl6k1ETtcA+y72AvVzXfDVRE2wGWn0BkrNnFTvFkCIjb0BUnCvHl3Wbdn23BnchYeOww64+rWa/2fKe0F2Te0QMX9lok2JnmYQgCmmL8dzARlaYpCg/pEzYz+crd2hLsfrii82iKVSY2HjiSXlZY8fz00FXoI7NvI1o3cnfr9hkHoPB9YS7GC2PnaKPK+SjFGeYsXH7a4PalL9l2JmHYyKCg43hMbC4M7LRNgSKvUrXWTcw4NXxvnFaFN7ISyU+jV2WmdjMfZgYjkVpU8HysA+Q4hR8XqVNZmSUVlYZF4E6FrBMSB1hfSsPyogy2ggcxbtiKWRkzl9txZhOuzjU2SrMoY/RSrkXZ3Jan9T8T1NXucgSmPypM9Yz9QNaaEM+ajeJ4KkurZJG7TdPLyFhCknbkp1cTT+eswuG1l1BU9ZHFibFi8l8e+FJPiDTCBDlX9gaNfpUursGUrPZNZFb3SUOKtoDs9RrUiqBr6JOAuB9v49KC2zFAFksDhwSAc1SH/eHDD1um+AG5ip68v9IpwriEiA1zjHbKzTGjYUFBFgrEKiKiXQuwuD/EuT+DMkqkDNhAOrYos9eql7lTLyhaarP0py8XJCksmqCuTQmEPC585xxYZk0ALV4p+Cl0uVCBB4d/qqP7EKPAGQSjz2mb9u6F6W8aCHLpG/va7uPvwIM8gC6JhStemhXh7GQmFF3cUu1xWJzesKhs+JyFAlI="
+  },
+  "keychain": {
+    "smart/wide/a-900001.E-1003": "eyJmb3JtYXQiOjEsIm9yZ2FuaXphdGlvbiI6IndpZGUiLCJwYXRpZW50IjoiYS05MDAwMDEuRS0xMDAzIiwiZmhpcl9iYXNlIjoiaHR0cDovLzEyNy4wLjAuMTo5L2ZoaXIvcjQiLCJ0b2tlbl9lbmRwb2ludCI6Imh0dHA6Ly8xMjcuMC4wLjE6OS9vYXV0aDIvdjEvdG9rZW4iLCJjbGllbnRfaWQiOiJtb2NrLWNsaWVudCIsInNjb3BlIjoib3BlbmlkIiwidG9rZW5zIjp7ImFjY2Vzc190b2tlbiI6ImR1bW15LWFjY2Vzcy0xMyIsInRva2VuX3R5cGUiOiJCZWFyZXIiLCJyZWZyZXNoX3Rva2VuIjoibW9jay1yZWZyZXNoLTIiLCJleHBpcmVzX2F0Ijo0NjAwLCJzY29wZSI6Im9wZW5pZCIsIm9idGFpbmVkX2F0IjoxMDAwfSwiZXh0cmEiOnsicmV2b2NhdGlvbl9lbmRwb2ludCI6Imh0dHA6Ly8xMjcuMC4wLjE6OS9vYXV0aDIvdjEvcmV2b2tlIn19"
+  }
+}

@@ -65,12 +65,14 @@ smoke: build
 	@./target/debug/$(BIN) records export --help >/dev/null
 	@./target/debug/$(BIN) documents download --help >/dev/null
 	@./target/debug/$(BIN) profiles migrate --help >/dev/null
+	@./target/debug/$(BIN) auth reset --help >/dev/null
 	@mkdir -p $(SMOKE_HOME)
 	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) info >/dev/null
 	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) --json registration >/dev/null
 	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) registration --env preview >/dev/null
 	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) --json profiles add smoke >/dev/null
 	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) --json profiles list >/dev/null
+	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) --json profiles leftovers >/dev/null
 	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) --json --profile smoke auth status >/dev/null
 	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) --json orgs list >/dev/null
 	@XDG_CONFIG_HOME=$(SMOKE_HOME) HOME=$(SMOKE_HOME) ./target/debug/$(BIN) --json --profile smoke patients list >/dev/null

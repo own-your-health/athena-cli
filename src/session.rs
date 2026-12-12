@@ -1,6 +1,8 @@
 //! Signed-in patients: one `pk_med_smart::SmartSession` per (login profile,
 //! practice profile, patient), in athena's vault (`pk_cli_auth::vault`) at
-//! entry `<profile>/<org>/<patient>`, and a non-secret index of which exist.
+//! entry `<storage name>/<org>/<patient>`, and a non-secret index of which
+//! exist. A profile's storage name stays when it is renamed
+//! (`pk_cli_config::profile::StoredProfile`).
 //!
 //! The vault keeps every sign-in in its own encrypted file under one keychain
 //! item, its key, so a new or upgraded build asks macOS once, not once per
@@ -16,8 +18,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pk_cli_auth::token::DEFAULT_SKEW_SECS;
-use pk_cli_auth::vault::Vault;
-use pk_cli_config::profile::ProfileName;
+use pk_cli_auth::vault::{Vault, KEY_UNUSABLE};
+use pk_cli_config::profile::{ProfileName, StorageName, StoredProfile};
+use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::CredentialStore;
 use pk_med_smart::{ProfileSessions, SessionStore, SmartSession};
@@ -25,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::config::Config;
 use crate::env::Environment;
 use crate::BIN;
 
@@ -42,9 +46,6 @@ pub const REFRESH_LIFETIME_SECS: u64 = 90 * 24 * 60 * 60;
 /// logout` (`SmartSession::extra`, which renewals carry over).
 pub const REVOCATION_ENDPOINT: &str = "revocation_endpoint";
 
-/// The environment variable `--profile` falls back to.
-pub const PROFILE_ENV: &str = "ATHENA_PROFILE";
-
 /// `smart/<org>/<patient>`: the account of one sign-in within a profile, and
 /// the keychain account of a sign-in stored before v0.4.0.
 pub fn key(org: &str, patient: &str) -> String {
@@ -53,6 +54,12 @@ pub fn key(org: &str, patient: &str) -> String {
 
 /// Where sessions live, shareable with the FHIR client's bearer source.
 pub type Store = Arc<dyn SessionStore + Send + Sync>;
+
+/// Whether the test override is set: the owner's browser profiles are then
+/// left alone.
+pub fn hermetic() -> bool {
+    service_override().is_some()
+}
 
 /// The keychain service in use: `piekstra.athena`, or the test override.
 pub fn service() -> String {
@@ -82,9 +89,29 @@ pub fn vault(state_dir: &Path) -> Result<Arc<Vault>, CliError> {
     Ok(Arc::new(vault))
 }
 
-/// One profile's sign-ins in the vault.
-pub fn profile_store(vault: Arc<Vault>, profile: ProfileName) -> Store {
-    Arc::new(ProfileStore { vault, profile })
+/// The way out of a lost or damaged vault key.
+pub const RESET_REMEDY: &str = "run `athena auth reset`, which removes every profile's sign-ins \
+                                (none can be read without the vault's key), then sign in again \
+                                in each";
+
+/// `e`, naming athena's own command when the vault's key is lost. A key that
+/// was only refused or is out of reach is not lost, and its error stays.
+pub fn lost_key(e: CliError) -> CliError {
+    if e.reason() == Some(KEY_UNUSABLE) {
+        e.with_remedy(RESET_REMEDY)
+    } else {
+        e
+    }
+}
+
+/// One profile's sign-ins in the vault. Each write reads the profiles in
+/// `config` again, so nothing is stored for one that was removed meanwhile.
+pub fn profile_store(vault: Arc<Vault>, profile: StoredProfile, config: Arc<ConfigStore>) -> Store {
+    Arc::new(ProfileStore {
+        vault,
+        profile,
+        config,
+    })
 }
 
 /// `pk_med_smart::ProfileSessions` over a vault it shares, with a read that
@@ -92,46 +119,68 @@ pub fn profile_store(vault: Arc<Vault>, profile: ProfileName) -> Store {
 /// `CredentialUnreadable`, the code `auth status` has reported since v0.1.0.
 struct ProfileStore {
     vault: Arc<Vault>,
-    profile: ProfileName,
+    profile: StoredProfile,
+    config: Arc<ConfigStore>,
 }
 
 impl ProfileStore {
     fn sessions(&self) -> ProfileSessions<'_> {
-        ProfileSessions::new(&self.vault, self.profile.clone())
+        sessions(&self.vault, &self.profile, &self.config)
     }
+}
+
+/// `profile`'s sessions in `vault`, checked against the profiles in `config`.
+pub fn sessions<'v>(
+    vault: &'v Vault,
+    profile: &StoredProfile,
+    config: &'v ConfigStore,
+) -> ProfileSessions<'v> {
+    ProfileSessions::new(vault, profile.clone(), move || {
+        Ok(config.load::<Config>()?.profiles)
+    })
 }
 
 impl SessionStore for ProfileStore {
     fn load(&self, account: &str) -> Result<Option<SmartSession>, CliError> {
-        self.sessions().load(account).map_err(|e| {
-            if e.is_auth() {
-                e
-            } else {
-                e.because(Reason::CredentialUnreadable)
-            }
-        })
+        self.sessions()
+            .load(account)
+            .map_err(lost_key)
+            .map_err(|e| {
+                if e.is_auth() {
+                    e
+                } else {
+                    e.because(Reason::CredentialUnreadable)
+                }
+            })
     }
     fn save(&self, session: &SmartSession) -> Result<(), CliError> {
-        self.sessions().save(session)
+        self.sessions().save(session).map_err(lost_key)
     }
     fn delete(&self, account: &str) -> Result<bool, CliError> {
         SessionStore::delete(&self.sessions(), account)
     }
+    fn may_save(&self) -> Result<(), CliError> {
+        self.sessions().may_save()
+    }
 }
 
-/// The stored session at `account`, or exit 3 naming the sign-in to redo.
-pub fn load(store: &dyn SessionStore, entry: &SessionEntry) -> Result<SmartSession, CliError> {
-    let profile = entry.profile.as_deref();
+/// The stored session of `entry`, a sign-in of `profile`, or exit 3 naming
+/// the sign-in to redo.
+pub fn load(
+    store: &dyn SessionStore,
+    profile: &ProfileName,
+    entry: &SessionEntry,
+) -> Result<SmartSession, CliError> {
     let found = store.load(&entry.key()).map_err(|e| {
-        if e.reason() == Some(Reason::CredentialUnreadable) {
+        let reset = e.remedy() == Some(RESET_REMEDY);
+        if e.reason() == Some(Reason::CredentialUnreadable) && !reset {
             e.with_remedy(format!(
                 "allow athena when the Keychain asks; if the sign-in still does not read, \
-                 remove it with `athena --profile {p} auth logout --org {org} --patient \
+                 remove it with `athena --profile {profile} auth logout --org {org} --patient \
                  {patient}`, then {again}",
-                p = profile_or_placeholder(profile),
                 org = entry.org,
                 patient = entry.patient,
-                again = sign_in_again(profile, &entry.org)
+                again = sign_in_again(Some(profile.as_str()), &entry.org)
             ))
         } else {
             e
@@ -143,19 +192,15 @@ pub fn load(store: &dyn SessionStore, entry: &SessionEntry) -> Result<SmartSessi
             entry.patient, entry.org
         ))
         .because(Reason::NoCredential)
-        .with_remedy(sign_in_again(profile, &entry.org))
+        .with_remedy(sign_in_again(Some(profile.as_str()), &entry.org))
     })
-}
-
-fn profile_or_placeholder(profile: Option<&str>) -> &str {
-    profile.unwrap_or("<NAME>")
 }
 
 /// The remedy of a refused or missing sign-in.
 pub fn sign_in_again(profile: Option<&str>, org: &str) -> String {
     format!(
         "sign in again with `athena --profile {} auth login --org {org}`",
-        profile_or_placeholder(profile)
+        profile.unwrap_or("<NAME>")
     )
 }
 
@@ -211,10 +256,12 @@ pub fn revocation_endpoint(session: &SmartSession) -> Option<&str> {
 /// One signed-in patient, as the index records it. No token, no name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionEntry {
-    /// The login profile the sign-in belongs to; `None` for one stored before
-    /// v0.4.0, which `athena profiles migrate` moves into a profile.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
+    /// The storage name of the login profile the sign-in belongs to, which is
+    /// the profile's name only when an earlier athena added it; `None` for
+    /// one stored before v0.4.0, which `athena profiles migrate` moves into
+    /// a profile.
+    #[serde(default, rename = "profile", skip_serializing_if = "Option::is_none")]
+    pub storage: Option<StorageName>,
     pub org: String,
     pub patient: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,8 +290,8 @@ impl SessionEntry {
         key(&self.org, &self.patient)
     }
 
-    fn is(&self, profile: Option<&str>, org: &str, patient: &str) -> bool {
-        self.profile.as_deref() == profile && self.org == org && self.patient == patient
+    fn is(&self, storage: Option<&StorageName>, org: &str, patient: &str) -> bool {
+        self.storage.as_ref() == storage && self.org == org && self.patient == patient
     }
 }
 
@@ -308,7 +355,7 @@ impl SessionIndex {
         }
         let mut old = Self::load(&dir.join(V1_INDEX_FILE))?;
         for entry in &mut old.sessions {
-            entry.profile = None;
+            entry.storage = None;
             entry.login = None;
         }
         old.version = INDEX_VERSION;
@@ -330,32 +377,33 @@ impl SessionIndex {
     /// Add or replace the entry for (profile, org, patient).
     pub fn upsert(&mut self, entry: SessionEntry) {
         self.sessions
-            .retain(|s| !s.is(entry.profile.as_deref(), &entry.org, &entry.patient));
+            .retain(|s| !s.is(entry.storage.as_ref(), &entry.org, &entry.patient));
         self.sessions.push(entry);
     }
 
     /// The entry for (profile, org, patient), to change in place.
     pub fn find_mut(
         &mut self,
-        profile: Option<&str>,
+        storage: Option<&StorageName>,
         org: &str,
         patient: &str,
     ) -> Option<&mut SessionEntry> {
         self.sessions
             .iter_mut()
-            .find(|s| s.is(profile, org, patient))
+            .find(|s| s.is(storage, org, patient))
     }
 
     /// Give the sign-in labelled `from` at `org` in `profile` the label `to`,
     /// refusing a label another sign-in there already has.
     pub fn relabel(
         &mut self,
-        profile: &str,
+        stored: &StoredProfile,
         org: &str,
         from: &str,
         to: &str,
     ) -> Result<SessionEntry, CliError> {
-        if from != to && self.label_taken(Some(profile), org, to, None) {
+        let profile = stored.name();
+        if from != to && self.label_taken(Some(stored.storage()), org, to, None) {
             return Err(CliError::Usage(format!(
                 "the label `{to}` already names another sign-in at `{org}` in profile `{profile}`"
             ))
@@ -364,7 +412,7 @@ impl SessionIndex {
             )));
         }
         let Some(entry) = self.sessions.iter_mut().find(|s| {
-            s.profile.as_deref() == Some(profile)
+            s.storage.as_ref() == Some(stored.storage())
                 && s.org == org
                 && s.label.as_deref() == Some(from)
         }) else {
@@ -383,37 +431,51 @@ impl SessionIndex {
     /// has the label `label`.
     pub fn label_taken(
         &self,
-        profile: Option<&str>,
+        storage: Option<&StorageName>,
         org: &str,
         label: &str,
         except: Option<&str>,
     ) -> bool {
         self.sessions.iter().any(|s| {
-            s.profile.as_deref() == profile
+            s.storage.as_ref() == storage
                 && s.org == org
                 && s.label.as_deref() == Some(label)
                 && except != Some(s.patient.as_str())
         })
     }
 
-    pub fn remove(&mut self, profile: Option<&str>, org: &str, patient: &str) -> bool {
+    pub fn remove(&mut self, storage: Option<&StorageName>, org: &str, patient: &str) -> bool {
         let before = self.sessions.len();
-        self.sessions.retain(|s| !s.is(profile, org, patient));
+        self.sessions.retain(|s| !s.is(storage, org, patient));
         before != self.sessions.len()
     }
 
-    /// The entries of `profile` that `--org` and `--patient` select (each
-    /// optional). `profile` `None` selects the sign-ins stored before v0.4.0,
+    /// Remove every entry of the profile stored as `storage`.
+    pub fn forget(&mut self, storage: &StorageName) {
+        self.sessions
+            .retain(|s| s.storage.as_ref() != Some(storage));
+    }
+
+    /// Remove every sign-in in a profile, for `auth reset`: how many. Those
+    /// stored before v0.4.0 are keychain items of their own and stay.
+    pub fn reset(&mut self) -> usize {
+        let before = self.sessions.len();
+        self.sessions.retain(|s| s.storage.is_none());
+        before - self.sessions.len()
+    }
+
+    /// The entries of the profile stored as `storage` that `--org` and
+    /// `--patient` select (each optional). `None` selects the sign-ins stored before v0.4.0,
     /// which are in no profile.
     pub fn matching(
         &self,
-        profile: Option<&str>,
+        storage: Option<&StorageName>,
         patient: Option<&str>,
         org: Option<&str>,
     ) -> Vec<&SessionEntry> {
         self.sessions
             .iter()
-            .filter(|s| s.profile.as_deref() == profile)
+            .filter(|s| s.storage.as_ref() == storage)
             .filter(|s| org.is_none_or(|o| s.org == o))
             .filter(|s| patient.is_none_or(|p| s.patient == p || s.label.as_deref() == Some(p)))
             .collect()
@@ -421,7 +483,7 @@ impl SessionIndex {
 
     /// How many sign-ins are in no profile (stored before v0.4.0).
     pub fn unassigned(&self) -> usize {
-        self.sessions.iter().filter(|s| s.profile.is_none()).count()
+        self.sessions.iter().filter(|s| s.storage.is_none()).count()
     }
 
     /// Exactly one signed-in patient of `profile`, by id or label, optionally
@@ -429,19 +491,20 @@ impl SessionIndex {
     /// is.
     pub fn resolve(
         &self,
-        profile: &str,
+        stored: &StoredProfile,
         patient: Option<&str>,
         org: Option<&str>,
     ) -> Result<SessionEntry, CliError> {
-        let found = self.matching(Some(profile), patient, org);
+        let (profile, storage) = (stored.name(), Some(stored.storage()));
+        let found = self.matching(storage, patient, org);
         let list = format!("list them with `athena --profile {profile} patients list`");
         match (found.len(), patient) {
             (1, _) => Ok(found[0].clone()),
-            (0, None) if self.matching(Some(profile), None, None).is_empty() => Err(
-                CliError::Auth(format!("no patient is signed in in profile `{profile}`"))
-                    .because(Reason::NoCredential)
-                    .with_remedy(self.no_sign_in_remedy(profile)),
-            ),
+            (0, None) if self.matching(storage, None, None).is_empty() => Err(CliError::Auth(
+                format!("no patient is signed in in profile `{profile}`"),
+            )
+            .because(Reason::NoCredential)
+            .with_remedy(self.no_sign_in_remedy(profile))),
             (0, Some(p)) => Err(CliError::NotFound(format!(
                 "no signed-in patient in profile `{profile}` has the id or label `{p}`{}",
                 org.map(|o| format!(" at `{o}`")).unwrap_or_default()
@@ -462,7 +525,7 @@ impl SessionIndex {
 
     /// What to do when `profile` has no sign-in: move the ones from before
     /// v0.4.0 into it, when there are any, else sign in.
-    fn no_sign_in_remedy(&self, profile: &str) -> String {
+    fn no_sign_in_remedy(&self, profile: &ProfileName) -> String {
         if self.unassigned() > 0 {
             format!(
                 "move a sign-in stored before v0.4.0 into it with `athena profiles migrate \
@@ -543,6 +606,17 @@ pub(crate) fn test_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pk_cli_config::profile::Profiles;
+
+    fn at(name: &str) -> StorageName {
+        StorageName::parse(name).unwrap()
+    }
+
+    /// `name` as an earlier athena configured it: stored under its name.
+    fn stored(name: &str) -> StoredProfile {
+        let profiles: Profiles = serde_json::from_value(serde_json::json!({ name: {} })).unwrap();
+        profiles.stored(&ProfileName::parse(name).unwrap()).unwrap()
+    }
 
     fn entry(org: &str, patient: &str, label: Option<&str>) -> SessionEntry {
         in_profile("adult1", org, patient, label)
@@ -550,7 +624,7 @@ mod tests {
 
     fn in_profile(profile: &str, org: &str, patient: &str, label: Option<&str>) -> SessionEntry {
         SessionEntry {
-            profile: Some(profile.into()),
+            storage: Some(at(profile)),
             org: org.into(),
             patient: patient.into(),
             label: label.map(Into::into),
@@ -571,41 +645,47 @@ mod tests {
         index.upsert(in_profile("adult2", "clinic", "a-1.E-4", Some("kid-one")));
         assert_eq!(
             index
-                .resolve("adult1", Some("kid-two"), None)
+                .resolve(&stored("adult1"), Some("kid-two"), None)
                 .unwrap()
                 .patient,
             "a-1.E-2"
         );
         assert_eq!(
             index
-                .resolve("adult1", Some("kid-one"), Some("clinic"))
+                .resolve(&stored("adult1"), Some("kid-one"), Some("clinic"))
                 .unwrap()
                 .patient,
             "a-1.E-1"
         );
         assert_eq!(
             index
-                .resolve("adult2", Some("kid-one"), None)
+                .resolve(&stored("adult2"), Some("kid-one"), None)
                 .unwrap()
                 .patient,
             "a-1.E-4"
         );
         assert_eq!(
-            index.resolve("adult2", None, None).unwrap().patient,
+            index
+                .resolve(&stored("adult2"), None, None)
+                .unwrap()
+                .patient,
             "a-1.E-4"
         );
         assert_eq!(
-            index.resolve("adult1", None, None).unwrap_err().exit_code(),
+            index
+                .resolve(&stored("adult1"), None, None)
+                .unwrap_err()
+                .exit_code(),
             2
         );
         assert_eq!(
             index
-                .resolve("adult1", Some("a-1.E-4"), None)
+                .resolve(&stored("adult1"), Some("a-1.E-4"), None)
                 .unwrap_err()
                 .exit_code(),
             4
         );
-        let none = index.resolve("adult3", None, None).unwrap_err();
+        let none = index.resolve(&stored("adult3"), None, None).unwrap_err();
         assert_eq!(none.exit_code(), 3);
         assert!(
             none.remedy()
@@ -619,12 +699,12 @@ mod tests {
     fn sign_ins_from_before_profiles_are_in_none_and_named_in_the_remedy() {
         let mut index = SessionIndex::default();
         let mut old = entry("clinic", "a-1.E-1", Some("kid"));
-        old.profile = None;
+        old.storage = None;
         index.upsert(old);
         assert_eq!(index.unassigned(), 1);
-        assert!(index.matching(Some("adult1"), None, None).is_empty());
+        assert!(index.matching(Some(&at("adult1")), None, None).is_empty());
         assert_eq!(index.matching(None, Some("kid"), None).len(), 1);
-        let err = index.resolve("adult1", None, None).unwrap_err();
+        let err = index.resolve(&stored("adult1"), None, None).unwrap_err();
         assert_eq!(err.exit_code(), 3);
         assert!(
             err.remedy()
@@ -642,16 +722,16 @@ mod tests {
         index.upsert(in_profile("adult2", "clinic", "a-1.E-1", Some("kid")));
         assert_eq!(index.sessions.len(), 2);
         assert_eq!(
-            index.matching(Some("adult1"), None, None)[0]
+            index.matching(Some(&at("adult1")), None, None)[0]
                 .label
                 .as_deref(),
             Some("new")
         );
         assert!(index
-            .find_mut(Some("adult2"), "clinic", "a-1.E-1")
+            .find_mut(Some(&at("adult2")), "clinic", "a-1.E-1")
             .is_some());
-        assert!(index.remove(Some("adult1"), "clinic", "a-1.E-1"));
-        assert!(!index.remove(Some("adult1"), "clinic", "a-1.E-1"));
+        assert!(index.remove(Some(&at("adult1")), "clinic", "a-1.E-1"));
+        assert!(!index.remove(Some(&at("adult1")), "clinic", "a-1.E-1"));
         assert_eq!(index.sessions.len(), 1);
     }
 
@@ -662,30 +742,36 @@ mod tests {
         index.upsert(entry("clinic", "a-1.E-2", Some("kid")));
         index.upsert(entry("other", "a-1.E-3", Some("final")));
         index.upsert(in_profile("adult2", "clinic", "a-1.E-5", Some("kid")));
-        let renamed = index.relabel("adult1", "clinic", "draft", "final").unwrap();
+        let renamed = index
+            .relabel(&stored("adult1"), "clinic", "draft", "final")
+            .unwrap();
         assert_eq!(renamed.patient, "a-1.E-1");
         assert_eq!(
             index
-                .matching(Some("adult1"), Some("final"), Some("clinic"))
+                .matching(Some(&at("adult1")), Some("final"), Some("clinic"))
                 .len(),
             1
         );
         assert!(index
-            .matching(Some("adult1"), Some("draft"), None)
+            .matching(Some(&at("adult1")), Some("draft"), None)
             .is_empty());
         let taken = index
-            .relabel("adult1", "clinic", "final", "kid")
+            .relabel(&stored("adult1"), "clinic", "final", "kid")
             .unwrap_err();
         assert_eq!(taken.exit_code(), 2);
-        assert!(index.relabel("adult1", "clinic", "kid", "kid").is_ok());
+        assert!(index
+            .relabel(&stored("adult1"), "clinic", "kid", "kid")
+            .is_ok());
         let missing = index
-            .relabel("adult1", "clinic", "nobody", "x")
+            .relabel(&stored("adult1"), "clinic", "nobody", "x")
             .unwrap_err();
         assert_eq!(missing.exit_code(), 4);
         // Another profile's label is its own.
-        let elsewhere = index.relabel("adult2", "clinic", "draft", "x");
+        let elsewhere = index.relabel(&stored("adult2"), "clinic", "draft", "x");
         assert_eq!(elsewhere.unwrap_err().exit_code(), 4);
-        assert!(index.relabel("adult2", "clinic", "kid", "renamed").is_ok());
+        assert!(index
+            .relabel(&stored("adult2"), "clinic", "kid", "renamed")
+            .is_ok());
     }
 
     #[test]
@@ -725,8 +811,11 @@ mod tests {
         use pk_cli_auth::vault::MemoryKeys;
         let dir = tempfile::tempdir().unwrap();
         let vault = Arc::new(Vault::new(MemoryKeys::new(), dir.path().join("vault")));
-        let adult1 = profile_store(vault.clone(), ProfileName::parse("adult1").unwrap());
-        let adult2 = profile_store(vault.clone(), ProfileName::parse("adult2").unwrap());
+        let file = dir.path().join("config.json");
+        std::fs::write(&file, r#"{"profiles":{"adult1":{},"adult2":{}}}"#).unwrap();
+        let config = Arc::new(ConfigStore::new(BIN).with_override(Some(file)));
+        let store = |name| profile_store(vault.clone(), stored(name), config.clone());
+        let (adult1, adult2) = (store("adult1"), store("adult2"));
         let s = test_session("clinic", "a-1.E-1", None, 0);
         adult1.save(&s).unwrap();
         assert!(adult1.load(&s.account()).unwrap().is_some());
@@ -781,8 +870,16 @@ mod tests {
             fn delete(&self, _: &str) -> Result<bool, CliError> {
                 Ok(false)
             }
+            fn may_save(&self) -> Result<(), CliError> {
+                Ok(())
+            }
         }
-        let err = load(&Unreadable, &entry("clinic", "a-1.E-1", None)).unwrap_err();
+        let err = load(
+            &Unreadable,
+            &ProfileName::parse("adult1").unwrap(),
+            &entry("clinic", "a-1.E-1", None),
+        )
+        .unwrap_err();
         assert_eq!(err.reason(), Some(Reason::CredentialUnreadable));
         let remedy = err.remedy().unwrap();
         assert!(

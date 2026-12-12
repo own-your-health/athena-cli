@@ -125,20 +125,17 @@ pub fn prepare(http: &BlockingTransport, request: &Request<'_>) -> Result<Pendin
     })
 }
 
-/// Store `signed_in` under `lock`, replacing the profile's sign-in for the
-/// same patient, then revoking what the old copy held alone (see
-/// [`crate::logout::revoke_replaced`]). `Some(revoked)` when there was
-/// something to revoke.
+/// Store `signed_in` in place of the profile's sign-in for the same patient,
+/// which is returned when there was one that reads. The caller holds the
+/// refresh lock, and revokes what the old copy held alone
+/// ([`crate::logout::revoke_replaced`]) once it has let go of it.
 pub fn store_replacing(
-    http: &dyn crate::http::Http,
-    lock: &pk_cli_auth::refresh_lock::RefreshLock,
     store: &dyn pk_med_smart::SessionStore,
     signed_in: &SmartSession,
-) -> Result<Option<bool>, CliError> {
-    // A previous sign-in that does not read is replaced without a revocation.
+) -> Result<Option<SmartSession>, CliError> {
     let previous = store.load(&signed_in.account()).ok().flatten();
-    lock.store_signin(|| store.save(signed_in))?;
-    Ok(previous.and_then(|old| crate::logout::revoke_replaced(http, signed_in, &old)))
+    store.save(signed_in)?;
+    Ok(previous)
 }
 
 /// `athena --profile <P> auth login --org <ORG>`, for a remedy.
