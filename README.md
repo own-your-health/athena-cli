@@ -86,7 +86,7 @@ athena --profile adult1 documents download DocumentReference/<id> -o note.pdf --
 athena --profile adult1 api GET Patient/<id> --patient kid1
 ```
 
-`ATHENA_PROFILE=adult1` stands in for `--profile adult1`.
+Nothing stands in for `--profile`: from v0.7.0 `ATHENA_PROFILE` is not read.
 
 ### What needs you
 
@@ -113,10 +113,12 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `orgs refresh\|list\|search` | Practice profiles (`org-list/v1`), and athenahealth's directory of practices, downloaded on `refresh` (about 135 MB) and kept as names, places and ids. A search match's `id` is the directory's `<practice>-<brand>-<csg>` key; `--org` takes a profile's slug |
 | `registration [--env preview\|production]` | What to enter in athenahealth's Developer Portal to register an app for athena (medical-common's `registration/v2`), with this configuration's redirect ports; `--env preview` for the sandbox's app |
 | `config set\|unset practice <slug>` | A practice profile: environment, practice, brand and chart sharing group ids, or a FHIR base in full |
-| `profiles list\|add\|remove` | Login profiles, one per person who signs in (`profile-list/v1`). `remove` signs out the profile's sign-ins, revoking them, and removes its browser profile; it asks first, or takes `--force` |
+| `profiles list\|add\|rename\|remove` | Login profiles, one per person who signs in (`profile-list/v1`, `profile-change/v1`). A renamed profile stays signed in. `remove` removes the profile's browser profile, then revokes and deletes its sign-ins, then the profile; it asks first, or takes `--force`, and with the profile's Chrome open it refuses and removes nothing |
+| `profiles leftovers [--remove <STORAGE_NAME>]` | Sign-ins and browser profiles that no profile in this config has (`profile-leftovers/v1`). Another `--config` of yours may still use a listed one |
 | `profiles migrate <NAME> --org <ORG> --patient <ID\|LABEL>...` | Move sign-ins stored before v0.4.0 into a profile (`profile-migrate/v1`); `profiles list` shows them |
 | `auth login --org <ORG> [--label <WHO>]` | Standalone patient launch in the profile's own Chrome window (PKCE, loopback); one sign-in per patient record. It refuses a grant with no read scope and names the types a partial grant leaves out (`types_not_granted`). A second sign-in for the same patient replaces the first and revokes the tokens the first held alone (nothing, when both are one renewed grant) |
 | `auth status` / `auth logout` | Each sign-in's state (`auth-status/v1`), with whether each environment's client id is configured (`clients`, the id by its last four characters). Each sign-in shows its own client id the same way (`client_id_ends_with`), left out for an id under 12 characters; remove one or all |
+| `auth reset` | Remove every profile's sign-ins and the vault's key (`auth-reset/v1`), for a key that is lost or damaged. It revokes nothing, and asks first, or takes `--force` |
 | `auth relabel --org <ORG> --from <LABEL> --to <LABEL>` | Rename a sign-in's label (`auth-relabel/v1`), in the local index only: no keychain, no network |
 | `patients list [--org <ORG>]` | The patients signed in, each with `self` or `proxy` (`patient-list/v1`) |
 | `records export --patient <ID> [--since D] --ndjson` | Every resource the practice serves to the patient, files included, as `records-stream/v1`. For an athenahealth-wide sign-in, the header names the record's practice: a practice profile with its practice id, else the directory when it lists one name ([docs/api.md](docs/api.md#which-practice-a-record-is-at)) |
@@ -126,9 +128,9 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `info`, `completions`, `self-update` | Family standard. `info` adds `clients`: whether each environment's client id is configured, the id by its last four characters (`client_id_ends_with`, left out for an id under 12 characters) |
 
 Every command takes `--json`. Every command that uses a sign-in (`auth`,
-`patients`, `records`, `documents`, `api`) takes `--profile <NAME>`, or
-`ATHENA_PROFILE`; there is no default, and a missing or unknown profile is
-exit 2. Exit codes: 0 ok, 2 usage, 3 sign-in needed or refused, 4 not
+`patients`, `records`, `documents`, `api`) takes `--profile <NAME>`; there is
+no default, and a missing or unknown profile is exit 2, listing the ones
+configured. The other commands, `auth reset` among them, refuse it. Exit codes: 0 ok, 2 usage, 3 sign-in needed or refused, 4 not
 found, 5 the practice or network failed, 6 confirmation needed. With
 `--json` an error prints `{"error": {"code", "message"}}`, and `reason`
 and `remedy` when it has them (`no_client` for a missing client id).
@@ -162,6 +164,11 @@ browser where another login is signed in to athenahealth signs in as that
 login. A sign-in from another login than the profile's other sign-ins is
 stored with a warning (`login_matches_profile: false`).
 
+What athena keeps for a profile is kept under its storage name: the name of a
+profile that v0.6.2 or earlier added, and the name with a random ending for
+one added since (`storage_name` in the config). So `profiles rename` moves
+nothing, and a profile removed and added again starts signed out.
+
 ## How sign-in works
 
 1. `athena` reads athenahealth's sign-in endpoints and opens a page on
@@ -177,15 +184,22 @@ stored with a warning (`login_matches_profile: false`).
 
 Tokens are kept in athena's vault: each sign-in in its own encrypted,
 owner-only file under `~/.config/athena/vault/`, named
-`<profile>/<practice profile>/<patient>` inside, under one macOS Keychain
+`<storage name>/<practice profile>/<patient>` inside, under one macOS Keychain
 item, the vault's key (`piekstra.athena`, account `vault-key`). A new or
 upgraded `athena` therefore asks the Keychain once, however many sign-ins
 there are. Nothing secret is written anywhere else.
 
+If that key is lost, no sign-in can be read. `profiles remove` then changes
+nothing, because it needs the key to find the profile's entries. Run `athena
+auth reset`, then sign in again in each profile. The lost tokens cannot be
+revoked; each lapses 90 days after its last use.
+
 Up to v0.3.x each sign-in was its own Keychain item (account
 `smart/<practice profile>/<patient>`) in no profile. v0.4.0 does not read
 them until `athena profiles migrate <NAME> --org <ORG> --patient <ID|LABEL>`
-moves them, one person's at a time: each item costs one Keychain prompt,
+moves them, one person's at a time. If the move is stopped, run the same
+command again: it finishes, and until then the sign-in can go to no other
+profile. Each item costs one Keychain prompt,
 once, and is deleted once its copy in the vault reads back. Delete test
 sign-ins rather than moving them. The index of sign-ins moved to
 `sessions.v2.json`; v0.4.0 imports v0.3.x's `sessions.json` and never
@@ -196,6 +210,21 @@ sign-ins v0.4.0 holds. v0.3.0 renamed the account from
 Keychain prompt was denied) the patient stays listed so `auth logout` can be
 run again, or `security delete-generic-password -s piekstra.athena -a
 <practice profile>/<patient>` removes it by hand.
+
+### Upgrading to v0.7.0, and going back
+
+Upgrading needs nothing: the profiles you have keep their names, sign-ins,
+labels and browser profiles. Scripts change first:
+
+- `ATHENA_PROFILE` is not read. Pass `--profile <NAME>`, which v0.6.2 takes too.
+- `profiles add` and `profiles remove` print `profile-change/v1`, not
+  `profile-add/v1` and `profile-remove/v1`. Adding a profile that exists and
+  removing one that does not are exit 2.
+
+v0.6.2 reads everything v0.7.0 writes until a profile is added or renamed,
+`profiles migrate` into a new one included. Then it refuses the config (exit
+1, "written by a newer version") and changes nothing. To go back, first use
+v0.7.0 to remove each profile added since and rename each renamed one back.
 
 ## What a patient token sees
 

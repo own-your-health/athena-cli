@@ -7,6 +7,7 @@ enter this repository, its issues or its pull requests.
 | Path | What it is | Read by |
 |---|---|---|
 | `directory/bundle.json` | The structure of athenahealth's FHIR base URL Bundle (`https://service-base-urls.api.fhir.athena.io/athena-fhir-service-base-urls.json`, 2026-11-12): a `collection` Bundle of `Organization`s carrying `ah-practice` and `ah-brand` extensions, `address` and an NPI `identifier`, each pointing at a global and a brand `Endpoint`. Three invented practices (900001 to 900003) in `Springfield, ZZ 00000`, NPIs `000000000<n>`. | `src/directory.rs` tests |
+| `written-by-v0.6.2.json` | What athena v0.6.2 keeps, written by its own code over dummy values: a config with profiles `adult1` (two sign-ins that `profiles migrate` moved) and `adult2` (one), one sign-in in no profile, the session index, the vault's entries (base64), and the keychain's two items: the vault's key (`abab…`, a dummy) and the v0.3.x sign-in (base64). Patient ids `a-900001.E-1001` to `-1003`. | `src/cli.rs`, `tests/mock_flow.rs`, `tests/cli_surface.rs` |
 | `mock/patient.json` | The mock practice's one patient, `a-900001.E-1001`, `Testpatient, Sample`, born 2025-01-01. | `tests/support/mock.rs` |
 | `mock/search-*.json` | One searchset per exported type, in athenahealth's shapes: `Observation` pages through a `cursor` next link and carries a weight written `3.50` (the stream must keep the server's text); `DiagnosticReport` has a PNG `presentedForm` and a `media` link; `DocumentReference` has a PDF, an HTML body labelled as PDF, and an attachment on another host. `search-Condition-malformed.json` (mode `malformed`) has an entry with no `resourceType` before a good one. `search-Encounter-long-ids.json` (mode `long-ids`) refers to the Practitioner in `practitioner-long-id.json` by a 100-character id and to a Location by a 300-character one; `search-DocumentReference-long-ids.json` names a Binary by a 300-character id. All are letters, `-` and `.`. | `tests/support/mock.rs` |
 | `mock/binary-*.json` | `Binary` resources with base64 `data`: two PDFs (one is HTML claiming to be a PDF) and two PNGs, each under 100 bytes of invented content. | `tests/support/mock.rs` |
@@ -17,7 +18,7 @@ enter this repository, its issues or its pull requests.
 
 ## Rules
 
-- Patients' family names start with `Test`; the only patient id is
+- Patients' family names start with `Test`; the mock's only patient id is
   `a-900001.E-1001`; birth dates are `2025-01-01`; no telephone, email,
   address or photo on a person.
 - Practice ids are 900001 to 900003, or athenahealth's own published sandbox

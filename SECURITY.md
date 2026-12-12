@@ -13,9 +13,20 @@ on this repository. Please do not open a public issue.
   revokes them at athenahealth and deletes the entry, and a second sign-in
   for the same patient revokes the tokens the one it replaces held alone
   (nothing, when both are one renewed grant, so the new one stays live).
+  `athena auth reset` deletes every entry and the key without revoking: it is
+  for a lost key, when no token can be read. Those tokens lapse 90 days after
+  their last use.
 - **Profiles** keep one person's login apart from another's: each has its own
   sign-ins and its own Chrome profile for signing in, and every command that
-  uses a sign-in must name its profile.
+  uses a sign-in must name its profile with `--profile`; no variable, setting
+  or default stands in for it. What is kept for a profile is named by its
+  storage name, which no later profile gets, so a profile added again under a
+  name never finds the earlier one's sign-ins.
+- **Removal**: `profiles remove` deletes the browser profile, then revokes and
+  deletes the sign-ins, then drops the profile. With the vault's key lost or
+  refused, or Chrome open on the profile, it changes nothing. `auth logout`
+  revokes and deletes sign-ins and leaves the browser profile. `profiles
+  leftovers` lists what no profile in the config has.
 - **No client secret exists**: athena is a public client, and each sign-in is
   bound to its PKCE verifier (S256), so a stolen authorization code is
   useless.
@@ -25,7 +36,9 @@ on this repository. Please do not open a public issue.
   attachment URLs on another origin are refused or skipped, and redirects are
   not followed with a token.
 - **Renewals** are serialized across processes by a refresh lock, so two
-  processes never present one refresh token at once.
+  processes never present one refresh token at once. A renewal or a sign-in
+  that ends after its profile was removed, or during `auth reset`, stores
+  nothing that stays.
 - **Records** go to stdout (`--ndjson`) or, for athenahealth's sandbox and
   local test servers only, to a `0600` file in a `0700` directory. Saved
   documents are `0600`; config and the session index are `0600`.

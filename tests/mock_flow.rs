@@ -16,10 +16,13 @@ use athena::env::Environment;
 use athena::export;
 use athena::fhir::{Client, Live};
 use athena::login;
-use athena::logout::{self, LegacyItems};
+use athena::logout;
 use athena::session::{self, key};
 use athena::stream;
 use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_auth::vault::{KeyStore, MemoryKeys, Vault};
+use pk_cli_config::profile::{ProfileName, StoredProfile};
+use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, RangeArgs, Reason};
 use pk_cli_http::BlockingTransport;
 use pk_cli_secrets::Secret;
@@ -1019,7 +1022,7 @@ impl OldItems {
     }
 }
 
-impl LegacyItems for OldItems {
+impl KeyStore for OldItems {
     fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
         if self.denied {
             return Err(CliError::Keychain("access was not allowed".into()));
@@ -1030,6 +1033,9 @@ impl LegacyItems for OldItems {
             .unwrap()
             .get(account)
             .map(|v| Secret::new(v.clone())))
+    }
+    fn set(&self, _: &str, _: &Secret) -> Result<(), CliError> {
+        unreachable!("nothing writes a v0.2.x item")
     }
     fn delete(&self, account: &str) -> Result<bool, CliError> {
         Ok(self.items.lock().unwrap().remove(account).is_some())
@@ -1284,26 +1290,157 @@ fn a_second_sign_in_for_the_patient_replaces_the_first_and_revokes_it() {
     let http = BlockingTransport::new().unwrap();
     let store = MemoryStore::default();
     let first = sign_in(&m, &http);
-    assert_eq!(
-        login::store_replacing(&http, &lock(), &store, &first).unwrap(),
-        None
-    );
+    let replace = |signed_in: &SmartSession| {
+        let previous = login::store_replacing(&store, signed_in)?;
+        Ok::<_, CliError>(previous.and_then(|old| logout::revoke_replaced(&http, signed_in, &old)))
+    };
+    assert_eq!(replace(&first).unwrap(), None);
     assert_eq!(revocations(&m), 0);
     // The same tokens again replace nothing.
-    assert_eq!(
-        login::store_replacing(&http, &lock(), &store, &first).unwrap(),
-        None
-    );
+    assert_eq!(replace(&first).unwrap(), None);
     let second = sign_in(&m, &http);
     assert_ne!(first.tokens.access_token, second.tokens.access_token);
-    assert_eq!(
-        login::store_replacing(&http, &lock(), &store, &second).unwrap(),
-        Some(true)
-    );
+    assert_eq!(replace(&second).unwrap(), Some(true));
     // The first sign-in's refresh and access tokens.
     assert_eq!(revocations(&m), 2);
     assert_eq!(
         stored(&store).tokens.access_token,
         second.tokens.access_token
     );
+}
+
+/// athena's own per-profile store over what v0.6.2 wrote, in `dir`, with
+/// adult1's sign-in for kid1 pointed at the mock.
+fn upgraded(m: &Mock, dir: &std::path::Path) -> (Arc<ConfigStore>, StoredProfile, session::Store) {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let old: Value = serde_json::from_str(include_str!("fixtures/written-by-v0.6.2.json")).unwrap();
+    std::fs::create_dir_all(dir.join("vault")).unwrap();
+    std::fs::write(dir.join("config.json"), old["config"].to_string()).unwrap();
+    for (file, sealed) in old["vault"].as_object().unwrap() {
+        let sealed = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
+        std::fs::write(dir.join("vault").join(file), sealed).unwrap();
+    }
+    let keys = MemoryKeys::new();
+    let vault_key = Secret::new(old["vault_key"].as_str().unwrap());
+    keys.set("vault-key", &vault_key).unwrap();
+    let vault = Arc::new(Vault::new(keys, dir.join("vault")));
+    let config = ConfigStore::new("athena").with_override(Some(dir.join("config.json")));
+    let config = Arc::new(config.with_lock_dir(dir));
+    let profiles = config.load::<athena::config::Config>().unwrap().profiles;
+    let adult1 = profiles.stored(&adult1()).unwrap();
+    let store = session::profile_store(vault, adult1.clone(), config.clone());
+
+    let mut held = store.load(&key("wide", mock::PATIENT)).unwrap().unwrap();
+    assert_eq!(held.tokens.access_token, "dummy-access-11");
+    held.fhir_base = m.fhir_base();
+    held.token_endpoint = format!("{}/oauth2/v1/token", m.origin());
+    store.save(&held).unwrap();
+    (config, adult1, store)
+}
+
+fn adult1() -> ProfileName {
+    ProfileName::parse("adult1").unwrap()
+}
+
+/// The vault's entry files in `dir`.
+fn entry_files(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("vault"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|f| !f.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The refresh token v0.6.2 stored renews, and the renewal lands in the
+/// entry file v0.6.2 made, so going back finds it.
+#[test]
+fn a_sign_in_v0_6_2_stored_renews_in_place() {
+    let m = Mock::start(0);
+    let http = BlockingTransport::new().unwrap();
+    // The mock's first sign-in gives `mock-refresh-2`, the fixture's.
+    sign_in(&m, &http);
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, store) = upgraded(&m, dir.path());
+    let files = entry_files(dir.path());
+    let held = store.load(&key("wide", mock::PATIENT)).unwrap().unwrap();
+    let live = Live::start_in(
+        Some("adult1"),
+        store.clone(),
+        lock(),
+        http.clone(),
+        held.clone(),
+    )
+    .unwrap();
+    let c = Client::new(http, live).unwrap().sleeper(no_sleep);
+    c.read("Patient", mock::PATIENT).expect("read");
+    assert_eq!(m.refresh_grants(), 1);
+    let now = store.load(&key("wide", mock::PATIENT)).unwrap().unwrap();
+    assert_ne!(now.tokens.access_token, held.tokens.access_token);
+    assert_eq!(entry_files(dir.path()), files);
+}
+
+/// [`session::profile_store`], its profile removed right after the check a
+/// renewal makes before it spends the refresh token.
+struct RemovedMeanwhile {
+    store: session::Store,
+    config: Arc<ConfigStore>,
+}
+
+fn remove_adult1(config: &ConfigStore) {
+    let change = |c: &mut athena::config::Config| {
+        assert!(c.profiles.remove(&adult1()));
+        // One of the same name, added since, is another profile.
+        c.profiles.add(adult1());
+        Ok(())
+    };
+    config.update(change).unwrap();
+}
+
+impl SessionStore for RemovedMeanwhile {
+    fn load(&self, account: &str) -> Result<Option<SmartSession>, CliError> {
+        self.store.load(account)
+    }
+    fn save(&self, session: &SmartSession) -> Result<(), CliError> {
+        self.store.save(session)
+    }
+    fn delete(&self, account: &str) -> Result<bool, CliError> {
+        self.store.delete(account)
+    }
+    fn may_save(&self) -> Result<(), CliError> {
+        self.store.may_save()?;
+        remove_adult1(&self.config);
+        Ok(())
+    }
+}
+
+/// A profile removed before a renewal spends no refresh token, and one
+/// removed during it gets nothing stored, even if its name was added again.
+#[test]
+fn a_renewal_stores_nothing_for_a_removed_profile() {
+    for during in [false, true] {
+        let m = Mock::start(0);
+        let http = BlockingTransport::new().unwrap();
+        sign_in(&m, &http);
+        let dir = tempfile::tempdir().unwrap();
+        let (config, _, store) = upgraded(&m, dir.path());
+        let account = key("wide", mock::PATIENT);
+        let held = store.load(&account).unwrap().unwrap();
+        let renewing: session::Store = if during {
+            Arc::new(RemovedMeanwhile {
+                store: store.clone(),
+                config: config.clone(),
+            })
+        } else {
+            remove_adult1(&config);
+            store.clone()
+        };
+        let started = Live::start_in(Some("adult1"), renewing, lock(), http, held.clone());
+        assert!(started.is_err(), "during: {during}");
+        assert_eq!(m.refresh_grants(), u32::from(during));
+        let left = store.load(&account).unwrap().unwrap();
+        assert_eq!(left.tokens.access_token, held.tokens.access_token);
+    }
 }
