@@ -3112,6 +3112,44 @@ mod tests {
         assert!(late.to_string().contains("was removed"), "{late}");
     }
 
+    /// A move that replaces the profile's own copy, whose index write fails:
+    /// the copy's tokens are revoked all the same, since nothing holds them
+    /// any more, and then the command fails. The same command finishes it.
+    #[test]
+    fn a_failed_index_write_still_revokes_the_copy_a_migration_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        let mut index = SessionIndex::default();
+        index.upsert(old_entry("a-1.E-1", "first"));
+        index.save(&ctx.sessions_path().unwrap()).unwrap();
+        let adult1 = old_profile(&ctx, "adult1");
+        sign_in(&ctx, &adult1, "a-1.E-1", "held", false);
+        let mut newer = session::test_session("wide", "a-1.E-1", Some(REVOKE), 2_000);
+        newer.tokens.access_token = "newer".into();
+        let item = Secret::new(serde_json::to_string(&newer).unwrap());
+        let account = session::key("wide", "a-1.E-1");
+        ctx.outside.keychain.set(&account, &item).unwrap();
+        // The index still reads, and cannot be locked to write it.
+        let lock = dir.path().join(INDEX_LOCK);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir(&lock).unwrap();
+
+        let http = Endpoint::new(dir.path(), "");
+        let failed = migrate_revoking(&ctx, "adult1", &["first"], &http).unwrap_err();
+        assert!(failed.message().contains(INDEX_LOCK), "{failed}");
+        assert_eq!(http.seen(), [("held".to_string(), 1)]);
+        assert_eq!(ctx.index().unwrap().unassigned(), 1);
+
+        std::fs::remove_dir(&lock).unwrap();
+        migrate_revoking(&ctx, "adult1", &["first"], &http).unwrap();
+        assert_eq!(http.seen().len(), 1, "the kept sign-in stays live");
+        let index = ctx.index().unwrap();
+        assert_eq!((index.sessions.len(), index.unassigned()), (1, 0));
+        let entry = index.resolve(&adult1, Some("first"), None).unwrap();
+        let kept = ctx.sessions(&adult1).unwrap().load(&entry.key());
+        assert_eq!(kept.unwrap().unwrap().tokens.access_token, "newer");
+    }
+
     /// The files v0.6.2 wrote, in `dir`, and the keychain it left: the
     /// vault's key and the one sign-in that is in no profile.
     fn upgraded(dir: &Path) -> (Ctx, Arc<MemoryKeys>) {
