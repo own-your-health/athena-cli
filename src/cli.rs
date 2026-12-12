@@ -3554,6 +3554,50 @@ mod tests {
         assert!(asked.contains("Every --config shares the vault"), "{asked}");
     }
 
+    /// A keychain whose item opens only through a dialog, as after an
+    /// upgrade: each `get` is one.
+    struct Asks(MemoryKeys, std::sync::atomic::AtomicUsize);
+
+    impl KeyStore for Asks {
+        fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.get(account)
+        }
+        fn set(&self, account: &str, value: &Secret) -> Result<(), CliError> {
+            self.0.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<bool, CliError> {
+            self.0.delete(account)
+        }
+        fn get_quiet(&self, _: &str) -> Result<pk_cli_secrets::QuietRead, CliError> {
+            Ok(pk_cli_secrets::QuietRead::NeedsPerson)
+        }
+    }
+
+    /// Counting the other configs' entries asks the person nothing: with a
+    /// keychain that would show a dialog, the question leaves the number out.
+    #[test]
+    fn a_resets_question_raises_no_keychain_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(Asks(MemoryKeys::new(), Default::default()));
+        let vault = || Arc::new(Vault::new(keys.clone(), dir.path().join("vault")));
+        // An entry of another config's profile.
+        let held = Secret::new("{}");
+        vault().put("adult9/wide/a-1.E-1", &held).unwrap();
+        keys.1.store(0, std::sync::atomic::Ordering::SeqCst);
+
+        let mut ctx = test_ctx(dir.path());
+        ctx.vault = OnceCell::new();
+        let _ = ctx.vault.set(vault());
+        let asked = reset_question(&ctx);
+        assert!(!asked.contains("of them"), "{asked}");
+        assert_eq!(
+            keys.1.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a dialog"
+        );
+    }
+
     /// A keychain that stops `profiles migrate` at one step of `account`'s
     /// move, once, as a kill there would.
     struct StopAt {

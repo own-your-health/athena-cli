@@ -1056,7 +1056,7 @@ fn the_config_is_written_only_through_the_config_store() {
     }
 }
 
-/// `auth reset` is every profile's: it asks first, or needs --force, and
+/// `auth reset` is for every `--config`: it asks first, or needs --force, and
 /// takes no `--profile`.
 #[test]
 fn auth_reset_needs_force_without_a_terminal() {
