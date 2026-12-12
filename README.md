@@ -114,11 +114,11 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `registration [--env preview\|production]` | What to enter in athenahealth's Developer Portal to register an app for athena (medical-common's `registration/v2`), with this configuration's redirect ports; `--env preview` for the sandbox's app |
 | `config set\|unset practice <slug>` | A practice profile: environment, practice, brand and chart sharing group ids, or a FHIR base in full |
 | `profiles list\|add\|rename\|remove` | Login profiles, one per person who signs in (`profile-list/v1`, `profile-change/v1`). A renamed profile stays signed in. `remove` removes the profile's browser profile, then revokes and deletes its sign-ins, then the profile; it asks first, or takes `--force`, and with the profile's Chrome open it refuses and removes nothing |
-| `profiles leftovers [--remove <STORAGE_NAME>]` | Sign-ins and browser profiles that no profile in this config has (`profile-leftovers/v1`). Another `--config` of yours may still use a listed one |
+| `profiles leftovers [--remove <STORAGE_NAME>]` | Sign-ins and browser profiles that no profile in this config has (`profile-leftovers/v1`). Another `--config` of yours may still use a listed one. `--remove` asks first, or takes `--force`, and revokes the sign-ins it can read before deleting them |
 | `profiles migrate <NAME> --org <ORG> --patient <ID\|LABEL>...` | Move sign-ins stored before v0.4.0 into a profile (`profile-migrate/v1`); `profiles list` shows them |
 | `auth login --org <ORG> [--label <WHO>]` | Standalone patient launch in the profile's own Chrome window (PKCE, loopback); one sign-in per patient record. It refuses a grant with no read scope and names the types a partial grant leaves out (`types_not_granted`). A second sign-in for the same patient replaces the first and revokes the tokens the first held alone (nothing, when both are one renewed grant) |
 | `auth status` / `auth logout` | Each sign-in's state (`auth-status/v1`), with whether each environment's client id is configured (`clients`, the id by its last four characters). Each sign-in shows its own client id the same way (`client_id_ends_with`), left out for an id under 12 characters; remove one or all |
-| `auth reset` | Remove every profile's sign-ins and the vault's key (`auth-reset/v1`), for a key that is lost or damaged. It revokes nothing, and asks first, or takes `--force` |
+| `auth reset` | Remove every sign-in in the vault, and its key (`auth-reset/v1`), for a key that is lost or damaged. Every `--config` shares the vault, so this covers the profiles of all of them. It revokes nothing. It asks first, saying how many entries no profile in this config has when the vault can be listed without a dialog, or takes `--force` |
 | `auth relabel --org <ORG> --from <LABEL> --to <LABEL>` | Rename a sign-in's label (`auth-relabel/v1`), in the local index only: no keychain, no network |
 | `patients list [--org <ORG>]` | The patients signed in, each with `self` or `proxy` (`patient-list/v1`) |
 | `records export --patient <ID> [--since D] --ndjson` | Every resource the practice serves to the patient, files included, as `records-stream/v1`. For an athenahealth-wide sign-in, the header names the record's practice: a practice profile with its practice id, else the directory when it lists one name ([docs/api.md](docs/api.md#which-practice-a-record-is-at)) |
@@ -191,7 +191,8 @@ there are. Nothing secret is written anywhere else.
 
 If that key is lost, no sign-in can be read. `profiles remove` then changes
 nothing, because it needs the key to find the profile's entries. Run `athena
-auth reset`, then sign in again in each profile. The lost tokens cannot be
+auth reset`, then sign in again in each profile, those of your other
+`--config` files too: they share the vault. The lost tokens cannot be
 revoked; each lapses 90 days after its last use.
 
 Up to v0.3.x each sign-in was its own Keychain item (account

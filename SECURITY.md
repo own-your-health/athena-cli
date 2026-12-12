@@ -15,7 +15,8 @@ on this repository. Please do not open a public issue.
   (nothing, when both are one renewed grant, so the new one stays live).
   `athena auth reset` deletes every entry and the key without revoking: it is
   for a lost key, when no token can be read. Those tokens lapse 90 days after
-  their last use.
+  their last use. Every `--config` shares the vault, so it deletes the
+  sign-ins of them all.
 - **Profiles** keep one person's login apart from another's: each has its own
   sign-ins and its own Chrome profile for signing in, and every command that
   uses a sign-in must name its profile with `--profile`; no variable, setting
@@ -26,7 +27,9 @@ on this repository. Please do not open a public issue.
   deletes the sign-ins, then drops the profile. With the vault's key lost or
   refused, or Chrome open on the profile, it changes nothing. `auth logout`
   revokes and deletes sign-ins and leaves the browser profile. `profiles
-  leftovers` lists what no profile in the config has.
+  leftovers` lists what no profile in the config has, and `--remove` revokes
+  each sign-in it can read before deleting it. One that cannot be revoked is
+  deleted all the same, with a warning, and its tokens lapse on their own.
 - **No client secret exists**: athena is a public client, and each sign-in is
   bound to its PKCE verifier (S256), so a stolen authorization code is
   useless.
