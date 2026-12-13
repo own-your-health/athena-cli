@@ -163,6 +163,9 @@ impl SessionStore for ProfileStore {
     fn may_save(&self) -> Result<(), CliError> {
         self.sessions().may_save()
     }
+    fn may_be_stored(&self, account: &str) -> Result<bool, CliError> {
+        self.sessions().may_be_stored(account)
+    }
 }
 
 /// The stored session of `entry`, a sign-in of `profile`, or exit 3 naming
@@ -874,6 +877,9 @@ mod tests {
             }
             fn may_save(&self) -> Result<(), CliError> {
                 Ok(())
+            }
+            fn may_be_stored(&self, _: &str) -> Result<bool, CliError> {
+                Ok(true)
             }
         }
         let err = load(

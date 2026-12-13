@@ -1661,8 +1661,8 @@ dependencies = [
 
 [[package]]
 name = "pk-med-fhir"
-version = "0.6.18"
-source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.18#a5809db9ea0c08a93e0c0ec21ac810d909304524"
+version = "0.6.19"
+source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.19#c1dc69808378bfb43dfe6bc9b48a20b60ba5bc93"
 dependencies = [
  "base64 0.22.1",
  "pk-cli-core",
@@ -1674,8 +1674,8 @@ dependencies = [
 
 [[package]]
 name = "pk-med-records"
-version = "0.6.18"
-source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.18#a5809db9ea0c08a93e0c0ec21ac810d909304524"
+version = "0.6.19"
+source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.19#c1dc69808378bfb43dfe6bc9b48a20b60ba5bc93"
 dependencies = [
  "clap",
  "pk-cli-config",
@@ -1687,8 +1687,8 @@ dependencies = [
 
 [[package]]
 name = "pk-med-smart"
-version = "0.6.18"
-source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.18#a5809db9ea0c08a93e0c0ec21ac810d909304524"
+version = "0.6.19"
+source = "git+https://github.com/own-your-health/medical-common?tag=v0.6.19#c1dc69808378bfb43dfe6bc9b48a20b60ba5bc93"
 dependencies = [
  "base64 0.22.1",
  "pk-cli-auth",

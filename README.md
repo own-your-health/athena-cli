@@ -118,6 +118,7 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `profiles migrate <NAME> --org <ORG> --patient <ID\|LABEL>...` | Move sign-ins stored before v0.4.0 into a profile (`profile-migrate/v1`); `profiles list` shows them |
 | `auth login --org <ORG> [--label <WHO>]` | Standalone patient launch in the profile's own Chrome window (PKCE, loopback); one sign-in per patient record. It refuses a grant with no read scope and names the types a partial grant leaves out (`types_not_granted`). A second sign-in for the same patient replaces the first and revokes the tokens the first held alone (nothing, when both are one renewed grant) |
 | `auth status` / `auth logout` | Each sign-in's state (`auth-status/v1`), with whether each environment's client id is configured (`clients`, the id by its last four characters). Each sign-in shows its own client id the same way (`client_id_ends_with`), left out for an id under 12 characters; remove one or all |
+| `auth key [--no-dialog] [--wait <SECONDS>]` | Ask the keychain for the vault's key and say what it did (`auth-key/v1`). Run it first after an install, at the screen |
 | `auth reset` | Remove every sign-in in the vault, and its key (`auth-reset/v1`), for a key that is lost or damaged. Every `--config` shares the vault, so this covers the profiles of all of them. It revokes nothing. It asks first, saying how many entries no profile in this config has when the vault can be listed without a dialog, or takes `--force` |
 | `auth relabel --org <ORG> --from <LABEL> --to <LABEL>` | Rename a sign-in's label (`auth-relabel/v1`), in the local index only: no keychain, no network |
 | `patients list [--org <ORG>]` | The patients signed in, each with `self` or `proxy` (`patient-list/v1`) |
@@ -239,6 +240,11 @@ relied on one of these:
   the keychain refused is exit 1 (it was 3).
 - `profiles remove` is exit 5, with nothing removed, when the keychain is out of
   reach.
+- A command that still runs with a sign-in that was removed (`auth logout`, `profiles
+  remove`, `auth reset`) stops at its next request, exit 3. It went on until its
+  token lapsed.
+- `athena --version` adds the commit and the build time after the number. `athena -V`
+  prints the number alone.
 
 ### Upgrading to v0.7.0, and going back
 

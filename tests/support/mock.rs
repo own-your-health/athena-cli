@@ -29,7 +29,8 @@
 //! withdrawn mid-export, and answers 401), `no-patient` (the token answer
 //! has no `patient`, SMART's launch context parameter), `token-down` (the first
 //! Binary read ends every access token, and the token endpoint answers 503 to a
-//! renewal).
+//! renewal), `second-renewal-down` (the same, with the 503 from the second renewal
+//! on).
 //!
 //! In every mode, a MedicationRequest search without `intent` answers 403 with
 //! athenahealth's "required parameter combinations" outcome.
@@ -387,7 +388,8 @@ impl Mock {
             "refresh_token" => {
                 s.refresh_grants += 1;
                 s.refresh_scopes.push(get("scope"));
-                if s.mode == "token-down" {
+                let second = s.mode == "second-renewal-down" && s.refresh_grants > 1;
+                if s.mode == "token-down" || second {
                     return json(503, "{\"error\":\"temporarily_unavailable\"}");
                 }
                 if s.mode == "revoked" || !s.refresh.contains(&get("refresh_token")) {
@@ -427,7 +429,9 @@ impl Mock {
             .to_string();
         let base = self.fhir_base();
         let mut s = self.state.lock().unwrap();
-        if s.mode == "token-down" && path.starts_with("Binary/") {
+        if ["token-down", "second-renewal-down"].contains(&s.mode.as_str())
+            && path.starts_with("Binary/")
+        {
             s.access.clear();
         }
         if s.mode == "expired" || !s.access.contains(&token) {

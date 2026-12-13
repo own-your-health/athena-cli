@@ -53,7 +53,7 @@ use pk_med_smart::{
 /// patient-access SMART on FHIR API. Read-only: it changes nothing at any
 /// practice.
 #[derive(Parser, Debug)]
-#[command(name = BIN, version, about, long_about = None)]
+#[command(name = BIN, version, long_version = pk_cli_core::version!(), about, long_about = None)]
 pub struct Cli {
     #[command(flatten)]
     pub common: CommonArgs,
@@ -171,6 +171,10 @@ pub enum AuthCmd {
     /// Rename a sign-in's label (auth-relabel/v1). The label lives only in
     /// athena's local index: no keychain, no network.
     Relabel(RelabelCmd),
+    /// Read the vault's key from the Keychain past every cache and say whether
+    /// macOS had to ask (auth-key/v1). The first command to run after an
+    /// install, with someone at the screen.
+    Key(pk_cli_auth::key::KeyArgs),
     /// Remove every sign-in in athena's vault, and its key from the Keychain
     /// (auth-reset/v1): the way out when that key is lost or damaged. Every
     /// --config shares the one vault, so the sign-ins of the others go too.
@@ -580,6 +584,7 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         outside: Outside::owners(),
     };
     let uses_no_sign_in = match &cli.command {
+        Command::Auth(AuthCmd::Key(_)) => Some("auth key"),
         Command::Auth(AuthCmd::Reset { .. }) => Some("auth reset"),
         Command::Auth(_)
         | Command::Patients(_)
@@ -602,6 +607,13 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         Command::Auth(AuthCmd::Status(select)) => auth_status(&ctx, &select),
         Command::Auth(AuthCmd::Logout(args)) => auth_logout(&ctx, args),
         Command::Auth(AuthCmd::Relabel(args)) => auth_relabel(&ctx, args),
+        Command::Auth(AuthCmd::Key(args)) => {
+            let check = ctx.vault()?.check_key(&args)?;
+            match check.map_failure(session::lost_key).emit(ctx.json) {
+                0 => Ok(()),
+                code => std::process::exit(code),
+            }
+        }
         Command::Auth(AuthCmd::Reset { force }) => {
             let what = "remove every --config's sign-ins and the vault's key";
             confirm::require_confirmable(force, cli.common.interactive(), what)?;
@@ -676,7 +688,8 @@ fn info(ctx: &Ctx) -> Result<(), CliError> {
             pk_med_records::REGISTRATION,
         ],
     )
-    .with_profiles(&["health-records/v1", pk_cli_documents::PROFILE]);
+    .with_profiles(&["health-records/v1", pk_cli_documents::PROFILE])
+    .with_build(pk_cli_core::build_info!());
     // A configuration that does not parse leaves `clients` out, with a
     // warning, rather than failing discovery or guessing. `with_clients`
     // fails only when cli-common's DTO grows a `clients` of its own
@@ -1056,55 +1069,7 @@ fn auth_status(ctx: &Ctx, select: &Select) -> Result<(), CliError> {
     let now = unix_secs();
     let store = ctx.sessions(&profile)?;
     let profile = profile.name();
-    let mut sessions = Vec::new();
-    let mut any_usable = false;
-    for entry in entries {
-        let mut row = Map::new();
-        row.insert("org".into(), json!(entry.org));
-        row.insert("patient".into(), json!(entry.patient));
-        if let Some(label) = &entry.label {
-            row.insert("label".into(), json!(label));
-        }
-        if let Some(rel) = &entry.relationship {
-            row.insert("relationship".into(), json!(rel));
-        }
-        row.insert("environment".into(), json!(entry.environment));
-        if let Some(login) = &entry.login {
-            row.insert("login".into(), json!(login));
-        }
-        let unread = match store.held(&entry.key()) {
-            Ok(Held::Is(stored)) => {
-                any_usable |= stored_columns(&mut row, &stored, now);
-                None
-            }
-            Ok(Held::Nothing) => {
-                row.insert("credential_in_keychain".into(), json!(false));
-                row.insert("usable".into(), json!(false));
-                None
-            }
-            // No sign-in of any profile reads: never shown as signed out.
-            Ok(Held::Lost(e)) if e.reason() == Some(KEY_UNUSABLE) => return Err(e),
-            // This one only, as one a newer athena stored.
-            Ok(Held::Lost(e)) => Some(e),
-            Err(e) if e.remedy() == Some(pk_med_smart::remedy::UPDATE) => Some(e),
-            // The keychain did not give the key.
-            Err(e) => return Err(e),
-        };
-        match unread {
-            None => {}
-            Some(e) => {
-                row.insert("usable".into(), json!(false));
-                row.insert("error".into(), json!(e.code()));
-                eprintln!(
-                    "warning: reading the sign-in of {} at {} failed: {}",
-                    entry.patient,
-                    entry.org,
-                    e.message()
-                );
-            }
-        }
-        sessions.push(Value::Object(row));
-    }
+    let (sessions, any_usable) = sign_in_rows(&*store, &entries, now)?;
     let mut status = AuthStatus::new(true, any_usable, AuthMethod::BrowserSession);
     status.credential_in_keychain =
         Some(sessions.iter().any(|s| s["credential_in_keychain"] == true));
@@ -1154,6 +1119,67 @@ fn auth_status(ctx: &Ctx, select: &Select) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+/// `auth status`'s row for each sign-in, and whether any is usable. One that is
+/// damaged, or that a newer athena stored, has its `error` in its own row. A
+/// keychain that did not give the key, or a lost one, is the command's error: no
+/// sign-in of any profile reads then, and none is signed out.
+fn sign_in_rows(
+    store: &dyn SessionStore,
+    entries: &[&SessionEntry],
+    now: u64,
+) -> Result<(Vec<Value>, bool), CliError> {
+    let mut sessions = Vec::new();
+    let mut any_usable = false;
+    for entry in entries {
+        let mut row = Map::new();
+        row.insert("org".into(), json!(entry.org));
+        row.insert("patient".into(), json!(entry.patient));
+        if let Some(label) = &entry.label {
+            row.insert("label".into(), json!(label));
+        }
+        if let Some(rel) = &entry.relationship {
+            row.insert("relationship".into(), json!(rel));
+        }
+        row.insert("environment".into(), json!(entry.environment));
+        if let Some(login) = &entry.login {
+            row.insert("login".into(), json!(login));
+        }
+        let unread = match store.held(&entry.key()) {
+            Ok(Held::Is(stored)) => {
+                any_usable |= stored_columns(&mut row, &stored, now);
+                None
+            }
+            Ok(Held::Nothing) => {
+                row.insert("credential_in_keychain".into(), json!(false));
+                row.insert("usable".into(), json!(false));
+                None
+            }
+            // No sign-in of any profile reads: never shown as signed out.
+            Ok(Held::Lost(e)) if e.reason() == Some(KEY_UNUSABLE) => return Err(e),
+            // This one only, as one a newer athena stored.
+            Ok(Held::Lost(e)) => Some(e),
+            Err(e) if e.remedy() == Some(pk_med_smart::remedy::UPDATE) => Some(e),
+            // The keychain did not give the key.
+            Err(e) => return Err(e),
+        };
+        match unread {
+            None => {}
+            Some(e) => {
+                row.insert("usable".into(), json!(false));
+                row.insert("error".into(), json!(e.code()));
+                eprintln!(
+                    "warning: reading the sign-in of {} at {} failed: {}",
+                    entry.patient,
+                    entry.org,
+                    e.message()
+                );
+            }
+        }
+        sessions.push(Value::Object(row));
+    }
+    Ok((sessions, any_usable))
 }
 
 /// The columns `auth status` shows for a stored sign-in, and whether it is
@@ -2673,16 +2699,18 @@ fn download_all(ctx: &Ctx, client: &Client, dir: &Path, range: &RangeArgs) -> Re
                     fetched.bytes.len() as u64,
                 ));
             }
-            // So does a token that could not be renewed, whatever the reason.
-            Err(f) if client.failed().is_some() => return Err(f.error),
-            // A refused sign-in stops the batch: every other file would fail too.
-            Err(f) if f.error.is_auth() && f.error.reason() != Some(Reason::Forbidden) => {
-                return Err(f.error)
+            Err(f) => {
+                // A renewal that failed ends the batch, whatever the reason.
+                let error = client.skippable(f.error)?;
+                // So does a refused sign-in: every other file would fail too.
+                if error.is_auth() && error.reason() != Some(Reason::Forbidden) {
+                    return Err(error);
+                }
+                skipped.push(
+                    SkippedDocument::new(item.document.id.clone(), error.message().to_string())
+                        .with_code(f.code),
+                )
             }
-            Err(f) => skipped.push(
-                SkippedDocument::new(item.document.id.clone(), f.error.message().to_string())
-                    .with_code(f.code),
-            ),
         }
     }
     let batch = DownloadBatch::new(dir.display().to_string(), saved).with_skipped(skipped);
@@ -4301,9 +4329,42 @@ mod tests {
         assert_eq!(m.token_requests(), 1);
     }
 
+    /// `profiles remove --force` as the binary runs it, which a test of the binary
+    /// cannot: its HOME is a scratch folder, where macOS has no keychain.
+    #[test]
+    fn a_removal_rewrites_the_config_whole_and_for_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, _) = upgraded(dir.path());
+        let path = dir.path().join("config.json");
+        let mut config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["profiles"]["adult1"]["a_later_setting"] = json!(true);
+        std::fs::write(&path, config.to_string()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let before = entries(dir.path()).len();
+
+        // Its sign-in's server is a closed port: the tokens are deleted unrevoked.
+        let remove = ProfilesCmd::Shared(ProfilesWithoutAdopt::Remove {
+            name: "adult2".into(),
+            force: true,
+        });
+        profiles_cmd(&ctx, &CommonArgs::default(), remove).unwrap();
+        let left = ctx.load().unwrap().profiles;
+        let names: Vec<_> = left.names().map(|n| n.to_string()).collect();
+        assert_eq!(names, ["adult1"]);
+        assert_eq!(entries(dir.path()).len(), before - 1);
+        assert!(token(&ctx, "adult1", KID1).is_some());
+        let now: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(now["profiles"]["adult1"], config["profiles"]["adult1"]);
+        assert_eq!(now["practices"], config["practices"]);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     /// A key that the keychain did not give, or that is lost, is the error of `auth
-    /// status`: no profile shows as signed out for it. A sign-in that is damaged is
-    /// in its own row.
+    /// status`: no profile shows as signed out for it. A sign-in that is damaged, or
+    /// that a newer athena stored, is in its own row, beside the good ones.
     #[test]
     fn auth_status_does_not_take_a_keychain_for_signed_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -4341,8 +4402,23 @@ mod tests {
             .entry_name(&entry.key())
             .unwrap();
         let vault = ctx.vault().unwrap();
-        vault.put(&name, &Secret::new("not a session")).unwrap();
-        auth_status(&ctx, &select).unwrap();
+        let newer = r#"{"format":99,"another":"shape"}"#;
+        for kept in ["not a session", newer] {
+            vault.put(&name, &Secret::new(kept)).unwrap();
+            auth_status(&ctx, &select).unwrap();
+            let index = ctx.index().unwrap();
+            let entries = index.matching(Some(profile.storage()), None, None);
+            let store = ctx.sessions(&profile).unwrap();
+            let held = store.load(&session::key("wide", KID2)).unwrap().unwrap();
+            let now = held.tokens.obtained_at + 1;
+            let (rows, usable) = sign_in_rows(&*store, &entries, now).unwrap();
+            assert!(usable, "the other one is");
+            let row = |label: &str| rows.iter().find(|r| r["label"] == label).unwrap();
+            assert_eq!(row("kid1")["usable"], false, "{kept}");
+            assert!(row("kid1")["error"].is_string(), "{kept}");
+            assert_eq!(row("kid2")["usable"], true, "{kept}");
+            assert!(row("kid2").get("error").is_none());
+        }
         keys.forget();
         reopen(&mut ctx);
         let e = auth_status(&ctx, &select).unwrap_err();

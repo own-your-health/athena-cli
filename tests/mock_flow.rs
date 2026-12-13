@@ -575,6 +575,83 @@ fn a_renewal_that_fails_ends_the_export() {
     assert!(stored(&store).refused_at.is_none());
 }
 
+/// A file is refused with a token just renewed too, so the export reads the patient
+/// to see whether the sign-in itself has ended, and that read's renewal gets a 503.
+/// That is the export's error, not the 401 of the file.
+#[test]
+fn a_renewal_that_fails_while_a_refusal_is_judged_ends_the_export() {
+    let m = Mock::start(0);
+    let http = BlockingTransport::new().unwrap();
+    let tokens = sign_in(&m, &http);
+    let store = Arc::new(MemoryStore::default());
+    let c = client(&http, &store, &tokens);
+    m.set_mode("second-renewal-down");
+    let asked = m.token_requests();
+    let (text, result) = pull(&c, &tokens);
+    let err = result.unwrap_err();
+    assert_eq!(err.exit_code(), 5, "{err}");
+    assert_eq!(m.token_requests(), asked + 2);
+    assert_eq!(lines(&text).last().unwrap()["complete"], false);
+    assert!(stored(&store).refused_at.is_none());
+}
+
+/// Another person's sign-in is stored in the profile at the same account during a
+/// run: the run neither goes on as it nor spends its token.
+#[test]
+fn a_run_never_goes_on_as_another_sign_in() {
+    let m = Mock::start(0);
+    let http = BlockingTransport::new().unwrap();
+    let tokens = sign_in(&m, &http);
+    let store = Arc::new(MemoryStore::default());
+    let c = client(&http, &store, &tokens);
+    c.read("Patient", mock::PATIENT).unwrap();
+    let mut other = tokens.clone();
+    other.fhir_base = "https://other.example.test/fhir/r4".into();
+    other.tokens.access_token = "another-sign-in".into();
+    store.save(&other).unwrap();
+    m.expire_access_tokens();
+    let (asked, sent) = (m.token_requests(), m.requests().len());
+    for _ in 0..2 {
+        let err = c.read("Patient", mock::PATIENT).unwrap_err();
+        assert_eq!(
+            (err.exit_code(), err.reason()),
+            (3, Some(Reason::AccountMismatch)),
+            "{err}"
+        );
+    }
+    assert_eq!(m.token_requests(), asked);
+    assert_eq!(
+        m.requests().len(),
+        sent + 1,
+        "only the read that got the 401"
+    );
+    assert_eq!(
+        stored(&store).tokens.access_token,
+        other.tokens.access_token
+    );
+}
+
+/// `auth logout` in another terminal: a run stops at its next request, though its
+/// token is in date.
+#[test]
+fn a_sign_in_removed_meanwhile_ends_the_run() {
+    let m = Mock::start(0);
+    let http = BlockingTransport::new().unwrap();
+    let tokens = sign_in(&m, &http);
+    let store = Arc::new(MemoryStore::default());
+    let c = client(&http, &store, &tokens);
+    c.read("Patient", mock::PATIENT).unwrap();
+    assert!(store.delete(&key("mock", mock::PATIENT)).unwrap());
+    let sent = m.requests().len();
+    let err = c.read("Patient", mock::PATIENT).unwrap_err();
+    assert_eq!(
+        (err.exit_code(), err.reason()),
+        (3, Some(Reason::NoCredential))
+    );
+    assert!(err.remedy().unwrap().contains("auth login"), "{err}");
+    assert_eq!(m.requests().len(), sent);
+}
+
 #[test]
 fn a_server_that_is_down_fails_the_export_after_retries() {
     let m = Mock::start(0);
@@ -1435,6 +1512,9 @@ impl SessionStore for RemovedMeanwhile {
     }
     fn save(&self, session: &SmartSession) -> Result<(), CliError> {
         self.store.save(session)
+    }
+    fn may_be_stored(&self, account: &str) -> Result<bool, CliError> {
+        self.store.may_be_stored(account)
     }
     fn delete(&self, account: &str) -> Result<bool, CliError> {
         self.store.delete(account)

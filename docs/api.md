@@ -280,7 +280,8 @@ every renewal under the family's refresh lock (`pk_cli_auth::refresh_lock`),
 so two processes never present one refresh token at once. A token that has
 lapsed is renewed before the first request; one athenahealth refuses (401) is
 renewed once and the request sent again. A renewal that fails, for whatever reason,
-is the last of its command: an export ends incomplete there, and `documents download
+is the last of its command, and so is the next request of one whose sign-in was
+removed meanwhile: an export ends incomplete there, and `documents download
 --all` stops. A refused refresh grant stamps
 `refused_at` on the stored session and keeps the refresh token, so `auth
 status` reports the sign-in unusable (`refused_at`, and `signin_expires_at`

@@ -73,8 +73,6 @@ pub struct Live {
     /// The client the tokens were issued to, which renews them.
     client_id: String,
     current: Arc<Mutex<SmartSession>>,
-    /// The first renewal that failed: the run has no token to go on with.
-    failed: Arc<Mutex<Option<CliError>>>,
 }
 
 impl Live {
@@ -106,7 +104,6 @@ impl Live {
             store,
             lock,
             current: Arc::new(Mutex::new(session)),
-            failed: Arc::default(),
         };
         live.bearer(None)?;
         Ok(live)
@@ -124,29 +121,11 @@ impl Live {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The renewal that failed, when one did: the run has no token to go on with.
-    pub fn failed(&self) -> Option<CliError> {
-        let failed = self.failed.lock();
-        failed.unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
     /// The bearer for the next request: the current token, renewed first
     /// when it has lapsed or was refused before, or after athenahealth
-    /// refused `refused`, a renewed one. The first failure is the run's: an
-    /// export of many requests asks for no token again for each, and stops.
+    /// refused `refused`, a renewed one. The first error is the run's
+    /// (`FhirClient::bearer_with`).
     pub fn bearer(&self, refused: Option<&Secret>) -> Result<Secret, CliError> {
-        if let Some(e) = self.failed() {
-            return Err(e);
-        }
-        let bearer = self.renewed_bearer(refused);
-        if let Err(e) = &bearer {
-            let failed = self.failed.lock();
-            *failed.unwrap_or_else(PoisonError::into_inner) = Some(e.clone());
-        }
-        bearer
-    }
-
-    fn renewed_bearer(&self, refused: Option<&Secret>) -> Result<Secret, CliError> {
         let at = now();
         let mut current = self.session();
         let client = ClientAuth::public(self.client_id.clone());
@@ -254,9 +233,10 @@ impl Client {
         &self.patient
     }
 
-    /// Why this run has no token to go on with ([`Live::failed`]).
-    pub fn failed(&self) -> Option<CliError> {
-        self.live.failed()
+    /// `error`, when the run can go on without what it was for; as the error,
+    /// the failed renewal that ended the run (`FhirClient::skippable`).
+    pub fn skippable(&self, error: CliError) -> Result<CliError, CliError> {
+        self.fhir.skippable(error)
     }
 
     /// The session as it stands after this client's renewals, for the index.

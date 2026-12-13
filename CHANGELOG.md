@@ -4,7 +4,7 @@ Releases before v0.7.1 are described on the repository's releases page.
 
 ## v0.8.0
 
-On cli-common v0.56.0 and medical-common v0.6.18.
+On cli-common v0.56.0 and medical-common v0.6.19.
 
 **Breaking**
 
@@ -22,6 +22,17 @@ On cli-common v0.56.0 and medical-common v0.6.18.
   athena waits.
 - `profiles remove` is exit 5, with nothing removed, when the keychain is out of
   reach.
+- A command that still runs with a sign-in that `auth logout`, `profiles remove` or
+  `auth reset` removed stops at its next request (exit 3, `no_credential`). It went
+  on until its token lapsed.
+- `--version` adds the commit and the build time after the number, as `info` now has
+  them too (`build`). `-V` prints the number alone.
+
+**New**
+
+- `auth key` (`auth-key/v1`, `--no-dialog`, `--wait <SECONDS>`) asks the keychain
+  for the vault's key and says whether macOS had to ask. Run it first after an
+  install.
 
 **Fixed**
 

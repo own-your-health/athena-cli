@@ -29,17 +29,20 @@ from [cli-common](https://github.com/piekstra/cli-common).
 | `tests/support/mock.rs` | a mock athenahealth practice on 127.0.0.1 (also `make mock`) |
 | `docs/api.md` | athenahealth's behaviour and traps, quoted; read before changing sign-in or export |
 
-medical-common is pinned at v0.6.16, on the same cli-common tag (v0.55.0).
+medical-common is pinned at v0.6.19, on the same cli-common tag (v0.56.0).
 From `pk-med-smart`: discovery, the scope set, the launch (`begin`, with the
 OpenID nonce) and the code exchange, `SmartSession`, `ProfileSessions` (a
 profile's sessions in the vault) and `migrate_sessions`, `SignInWindow`
 (feature `browser`: the profile's own Chrome profile), and `Renewer`, which
-renews under the refresh lock and stamps a refused grant as `refused_at`.
+renews under the refresh lock, holds each renewal to the run's own sign-in and
+stamps a refused grant as `refused_at`. It also tells a lost session from one the
+keychain did not give (`Held`), and ends a run whose sign-in was removed.
 From cli-common: `pk_cli_config::profile` (`--profile`, `Profiles`,
 `profile-list/v1`, and the `profiles` commands over `cli::Host`),
 `pk_cli_auth::vault` and
 `pk_cli_browser::forget_named_profile`. From `pk-med-fhir`: `FhirClient` (retries, the bearer
-source, same-origin paging and `Binary`, statuses to errors), `RawResource`
+source, whose first error ends the run: ask `Client::skippable` before an error
+becomes a skip, same-origin paging and `Binary`, statuses to errors), `RawResource`
 and `outcome::status_error`. From `pk-med-records`: the stream writer, its
 header, skip and trailer, the `Organization` and `PatientContext` DTOs,
 `records-export/v1` and the export file (`ExportFile`, committed after the
