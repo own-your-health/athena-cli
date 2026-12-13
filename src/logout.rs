@@ -8,12 +8,12 @@ use std::fmt;
 use pk_cli_auth::refresh_lock::RefreshLock;
 use pk_cli_auth::vault::KeyStore;
 use pk_cli_core::CliError;
-use pk_med_smart::{SessionStore, SmartSession};
+use pk_med_smart::{Held, SessionStore, SmartSession};
 use serde::Deserialize;
 
 use crate::http::Http;
 use crate::oauth;
-use crate::session::{self, Held};
+use crate::session;
 
 /// The keychain account v0.2.x used.
 pub fn legacy_account(org: &str, patient: &str) -> String {
@@ -142,7 +142,7 @@ fn revoke_and_delete(
     let mut revoked = None;
     // The access token of the last session revoked.
     let mut ended = None;
-    if let Held::Session(first) = session::held(store, account)? {
+    if let Held::Is(first) = store.held(account)? {
         revoked = Some(revoke_all(http, &first));
         ended = Some(first.tokens.access_token.clone());
     }
@@ -151,9 +151,9 @@ fn revoke_and_delete(
     let unread = RefCell::new(None);
     let found = Cell::new(false);
     let deleted = lock.forget(|| {
-        match session::held(store, account)? {
+        match store.held(account)? {
             Held::Nothing => {}
-            Held::Session(now) => later.borrow_mut().push(now),
+            Held::Is(now) => later.borrow_mut().push(now),
             Held::Lost(e) => *unread.borrow_mut() = Some(e),
         }
         let gone = store.delete(account)?;

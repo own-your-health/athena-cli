@@ -1,6 +1,6 @@
 //! The command line: the clap tree and one handler per command.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use pk_cli_auth::profile::{
     browser_signin, remove_vault_leftover, remove_with_browser, store_signin, vault_leftovers,
 };
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::vault::{KeyStore, Migration, Vault};
+use pk_cli_auth::vault::{KeyStore, Migration, Vault, KEY_UNUSABLE};
 use pk_cli_auth::{AuthLogin, AuthMethod, AuthStatus};
 use pk_cli_config::profile::command::{
     check_new_name, run_without_adopt, update_in, Change, DropEntry, ProfileHost,
@@ -44,7 +44,9 @@ use crate::session::{self, SessionEntry, SessionIndex, Store};
 use crate::stream::{self, Header};
 use crate::{unix_now, BIN, REPO, VERSION};
 use pk_med_records::{refuse_profile, require_profile, EarlierSignIns};
-use pk_med_smart::{decode_session, migrate_sessions, SessionStore, SignInWindow, SmartSession};
+use pk_med_smart::{
+    decode_session, migrate_sessions, Held, SessionStore, SignInWindow, SmartSession,
+};
 
 /// Unofficial; not affiliated with or endorsed by athenahealth. A patient's or
 /// caregiver's own records from athenahealth practices, through athenahealth's
@@ -457,7 +459,7 @@ impl Ctx {
             self.profile.as_deref(),
             &config.profiles,
             BIN,
-            EarlierSignIns::Migrate,
+            EarlierSignIns::Migrate("--org <ORG> --patient <ID>"),
         )
     }
 
@@ -1070,15 +1072,27 @@ fn auth_status(ctx: &Ctx, select: &Select) -> Result<(), CliError> {
         if let Some(login) = &entry.login {
             row.insert("login".into(), json!(login));
         }
-        match store.load(&entry.key()) {
-            Ok(Some(stored)) => {
+        let unread = match store.held(&entry.key()) {
+            Ok(Held::Is(stored)) => {
                 any_usable |= stored_columns(&mut row, &stored, now);
+                None
             }
-            Ok(None) => {
+            Ok(Held::Nothing) => {
                 row.insert("credential_in_keychain".into(), json!(false));
                 row.insert("usable".into(), json!(false));
+                None
             }
-            Err(e) => {
+            // No sign-in of any profile reads: never shown as signed out.
+            Ok(Held::Lost(e)) if e.reason() == Some(KEY_UNUSABLE) => return Err(e),
+            // This one only, as one a newer athena stored.
+            Ok(Held::Lost(e)) => Some(e),
+            Err(e) if e.remedy() == Some(pk_med_smart::remedy::UPDATE) => Some(e),
+            // The keychain did not give the key.
+            Err(e) => return Err(e),
+        };
+        match unread {
+            None => {}
+            Some(e) => {
                 row.insert("usable".into(), json!(false));
                 row.insert("error".into(), json!(e.code()));
                 eprintln!(
@@ -1364,7 +1378,7 @@ fn drop_row(
     entry: &SessionEntry,
 ) -> Result<(), CliError> {
     lock.hold(|| {
-        if !matches!(session::held(store, &entry.key())?, session::Held::Nothing) {
+        if !matches!(store.held(&entry.key())?, Held::Nothing) {
             return Ok(());
         }
         ctx.update_index(|index| {
@@ -1438,20 +1452,22 @@ impl ProfileHost for Host<'_> {
         // once the lock is released.
         let late = RefCell::new(Vec::new());
         let store = ctx.sessions(gone)?;
+        let unreadable = Cell::new(0);
         let removed = remove_with_browser(
             &lock,
             gone,
+            || vault.reachable(),
             ctx.outside.forget_browser,
             || {
                 for account in session::sessions(&vault, gone, &ctx.store).accounts()? {
-                    if let session::Held::Session(now) = session::held(&*store, &account)? {
+                    if let Held::Is(now) = store.held(&account)? {
                         late.borrow_mut().push(now);
                     }
                 }
-                let removed = vault.remove_owned(gone)?;
+                unreadable.set(vault.remove_owned(gone)?.unreadable);
                 ctx.update_index(|index| {
                     index.forget(gone.storage());
-                    Ok(removed)
+                    Ok(())
                 })
             },
             drop_entry,
@@ -1459,12 +1475,12 @@ impl ProfileHost for Host<'_> {
         for session in late.take() {
             logout::revoke_all(self.1, &session);
         }
-        let removed = removed?;
-        if removed.unreadable > 0 {
+        removed?;
+        if unreadable.get() > 0 {
             eprintln!(
                 "warning: {} file(s) in {} do not decrypt and were left; they may be a sign-in of \
                  this profile. `athena auth reset` removes them, and every other sign-in too",
-                removed.unreadable,
+                unreadable.get(),
                 vault.dir().display()
             );
         }
@@ -1781,10 +1797,10 @@ fn migrate_with(ctx: &Ctx, args: MigrateCmd, http: &dyn crate::http::Http) -> Re
         // When the profile holds this sign-in already, both copies are read
         // first, so the one the move does not keep can be revoked. (Only
         // then: reading the old item is a Keychain prompt.)
-        let held = match session::held(&sessions, &account)? {
-            session::Held::Nothing => None,
-            session::Held::Session(held) => Some(*held),
-            session::Held::Lost(e) => {
+        let held = match sessions.held(&account)? {
+            Held::Nothing => None,
+            Held::Is(held) => Some(held),
+            Held::Lost(e) => {
                 session::warn_lost(&e);
                 None
             }
@@ -2657,6 +2673,8 @@ fn download_all(ctx: &Ctx, client: &Client, dir: &Path, range: &RangeArgs) -> Re
                     fetched.bytes.len() as u64,
                 ));
             }
+            // So does a token that could not be renewed, whatever the reason.
+            Err(f) if client.failed().is_some() => return Err(f.error),
             // A refused sign-in stops the batch: every other file would fail too.
             Err(f) if f.error.is_auth() && f.error.reason() != Some(Reason::Forbidden) => {
                 return Err(f.error)
@@ -2726,6 +2744,11 @@ fn api(ctx: &Ctx, args: ApiCmd) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The mock practice of `tests/`.
+#[cfg(test)]
+#[path = "../tests/support/mock.rs"]
+mod mock;
+
 #[cfg(test)]
 mod tests {
 
@@ -2741,7 +2764,7 @@ mod tests {
     }
 
     use super::*;
-    use pk_cli_auth::vault::MemoryKeys;
+    use pk_cli_auth::vault::{MemoryKeys, Refusal};
     use pk_cli_secrets::Secret;
 
     /// The config in `dir`, its lock there too.
@@ -3360,7 +3383,7 @@ mod tests {
             let entry = ctx.index().unwrap().resolve(&gone, Some("kid1"), None);
             let store = ctx.sessions(&gone).unwrap();
             let unread = session::load(&*store, gone.name(), &entry.unwrap()).unwrap_err();
-            assert_eq!(unread.reason(), Some(Reason::CredentialUnreadable));
+            assert_eq!(unread.reason(), Some(KEY_UNUSABLE));
             assert!(unread.remedy().unwrap().contains("athena auth reset"));
 
             ctx.outside.forget_browser = |_| Ok(true);
@@ -3411,10 +3434,8 @@ mod tests {
         // As `CredentialStore::get` says a denial, and as the library says a
         // refusal it can tell from other failures.
         let denied = || CliError::Keychain("reading credential: not allowed".into());
-        let refused = || {
-            CliError::Auth("the keychain refused the read".into())
-                .because(Reason::CredentialUnreadable)
-        };
+        let refused =
+            || CliError::Auth("the keychain refused the read".into()).because(Reason::KeyNotRead);
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = test_ctx(dir.path());
         ctx.outside.forget_browser = |_| panic!("the browser profile was touched");
@@ -3645,10 +3666,8 @@ mod tests {
 
         let before = snapshot(dir.path());
         let http = Endpoint::new(dir.path(), "");
-        let refused = || {
-            CliError::Auth("the keychain refused the read".into())
-                .because(Reason::CredentialUnreadable)
-        };
+        let refused =
+            || CliError::Auth("the keychain refused the read".into()).because(Reason::KeyNotRead);
         // Refused once: a person who then allows it must not lose a copy.
         struct Once(Arc<MemoryKeys>, std::sync::Mutex<Option<CliError>>);
         impl KeyStore for Once {
@@ -4251,5 +4270,82 @@ mod tests {
         assert!(validate_label("--label", "kid_2").is_ok());
         assert!(validate_label("--label", "two words").is_err());
         assert!(validate_label("--label", "").is_err());
+    }
+
+    /// `documents download --all` stops after one try where the token cannot be
+    /// renewed, and does not skip the files that are left.
+    #[test]
+    fn a_download_that_cannot_renew_its_token_stops() {
+        use super::mock;
+        let m = mock::Mock::start(0);
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        let mut session = session::test_session("wide", mock::PATIENT, None, unix_secs());
+        session.fhir_base = m.fhir_base();
+        session.token_endpoint = format!("{}/oauth2/v1/token", m.origin());
+        session.client_id = mock::CLIENT_ID.into();
+        session.tokens.access_token = "access".into();
+        session.tokens.refresh_token = Some("refresh".into());
+        session.tokens.expires_at = Some(unix_secs() + 3_600);
+        m.accept("access", "refresh");
+        let store = Arc::new(pk_med_smart::MemoryStore::default());
+        store.save(&session).unwrap();
+        let http = BlockingTransport::new().unwrap();
+        let lock = RefreshLock::at(dir.path().join("refresh.lock"));
+        let live = Live::start(store, lock, http.clone(), session).unwrap();
+        let client = Client::new(http, live).unwrap().sleeper(|_| {});
+        m.set_mode("token-down");
+        let out = dir.path().join("files");
+        let e = download_all(&ctx, &client, &out, &RangeArgs::default()).unwrap_err();
+        assert_eq!(e.exit_code(), 5, "{e}");
+        assert_eq!(m.token_requests(), 1);
+    }
+
+    /// A key that the keychain did not give, or that is lost, is the error of `auth
+    /// status`: no profile shows as signed out for it. A sign-in that is damaged is
+    /// in its own row.
+    #[test]
+    fn auth_status_does_not_take_a_keychain_for_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ctx, keys) = upgraded(dir.path());
+        ctx.profile = Some("adult1".into());
+        let select = Select::default();
+        auth_status(&ctx, &select).unwrap();
+        let reopen = |ctx: &mut Ctx| {
+            ctx.vault = OnceCell::new();
+            let vault = Vault::new(keys.clone(), dir.path().join("vault"));
+            let _ = ctx.vault.set(Arc::new(vault));
+        };
+        for (how, code, reason) in [
+            (Some(Refusal::Denied), 1, Some(Reason::KeyNotRead)),
+            (None, 5, None),
+        ] {
+            match how {
+                Some(how) => keys.refuse(how),
+                None => keys.cut_off(),
+            }
+            reopen(&mut ctx);
+            let e = auth_status(&ctx, &select).unwrap_err();
+            assert_eq!(e.exit_code(), code, "{e}");
+            assert!(reason.is_none() || e.reason() == reason, "{e}");
+            keys.reconnect();
+        }
+        reopen(&mut ctx);
+        let profile = stored(&ctx, "adult1");
+        let entry = ctx
+            .index()
+            .unwrap()
+            .resolve(&profile, Some("kid1"), None)
+            .unwrap();
+        let name = session::sessions(&ctx.vault().unwrap(), &profile, &ctx.store)
+            .entry_name(&entry.key())
+            .unwrap();
+        let vault = ctx.vault().unwrap();
+        vault.put(&name, &Secret::new("not a session")).unwrap();
+        auth_status(&ctx, &select).unwrap();
+        keys.forget();
+        reopen(&mut ctx);
+        let e = auth_status(&ctx, &select).unwrap_err();
+        assert!(e.remedy().unwrap().contains("athena auth reset"), "{e}");
     }
 }

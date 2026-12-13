@@ -18,12 +18,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pk_cli_auth::token::DEFAULT_SKEW_SECS;
-use pk_cli_auth::vault::{Vault, KEY_UNUSABLE, REMEDY_DELETE_ENTRY};
+use pk_cli_auth::vault::{Vault, KEY_UNUSABLE};
 use pk_cli_config::profile::{ProfileName, StorageName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::CredentialStore;
-use pk_med_smart::{ProfileSessions, SessionStore, SmartSession};
+use pk_med_smart::{Held, ProfileSessions, SessionStore, SmartSession};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -104,42 +104,6 @@ pub fn lost_key(e: CliError) -> CliError {
     }
 }
 
-/// Whether `e` is that of an entry that can never be read: the vault's key is
-/// lost, or the entry is damaged. A keychain that refused, did not answer or
-/// is out of reach is none of these, whatever its reason: an unanswered dialog
-/// has `CredentialUnreadable` too.
-pub fn never_reads(e: &CliError) -> bool {
-    e.reason() == Some(KEY_UNUSABLE)
-        || [
-            RESET_REMEDY,
-            REMEDY_DELETE_ENTRY,
-            pk_med_smart::remedy::CLEAR_AND_SIGN_IN_AGAIN,
-        ]
-        .iter()
-        .any(|r| e.remedy() == Some(*r))
-}
-
-/// What is stored at an account.
-pub enum Held {
-    Nothing,
-    Session(Box<SmartSession>),
-    /// An entry that can never be read ([`never_reads`]): it can only be
-    /// deleted, with its tokens unrevoked.
-    Lost(CliError),
-}
-
-/// What is stored at `account`, to revoke before it goes. A keychain that
-/// refuses, does not answer or is out of reach is an error, so that nothing is
-/// deleted over it.
-pub fn held(store: &dyn SessionStore, account: &str) -> Result<Held, CliError> {
-    match store.load(account) {
-        Ok(None) => Ok(Held::Nothing),
-        Ok(Some(session)) => Ok(Held::Session(Box::new(session))),
-        Err(e) if never_reads(&e) => Ok(Held::Lost(e)),
-        Err(e) => Err(e),
-    }
-}
-
 /// Says that an entry went with its tokens unrevoked.
 pub fn warn_lost(e: &CliError) {
     eprintln!(
@@ -159,9 +123,9 @@ pub fn profile_store(vault: Arc<Vault>, profile: StoredProfile, config: Arc<Conf
     })
 }
 
-/// `pk_med_smart::ProfileSessions` over a vault it shares, with a read that
-/// fails for any reason but a refused or missing credential tagged
-/// `CredentialUnreadable`, the code `auth status` has reported since v0.1.0.
+/// `pk_med_smart::ProfileSessions` over a vault it shares. An entry that can never
+/// be read is [`Held::Lost`]; a keychain that did not give the key, and a session a
+/// newer athena stored, are errors, over which nothing is deleted.
 struct ProfileStore {
     vault: Arc<Vault>,
     profile: StoredProfile,
@@ -186,17 +150,9 @@ pub fn sessions<'v>(
 }
 
 impl SessionStore for ProfileStore {
-    fn load(&self, account: &str) -> Result<Option<SmartSession>, CliError> {
-        self.sessions()
-            .load(account)
-            .map_err(lost_key)
-            .map_err(|e| {
-                if e.is_auth() {
-                    e
-                } else {
-                    e.because(Reason::CredentialUnreadable)
-                }
-            })
+    fn held(&self, account: &str) -> Result<Held<SmartSession>, CliError> {
+        let held = self.sessions().held(account)?;
+        Ok(held.map_lost(lost_key))
     }
     fn save(&self, session: &SmartSession) -> Result<(), CliError> {
         self.sessions().save(session).map_err(lost_key)
@@ -217,11 +173,10 @@ pub fn load(
     entry: &SessionEntry,
 ) -> Result<SmartSession, CliError> {
     let found = store.load(&entry.key()).map_err(|e| {
-        let reset = e.remedy() == Some(RESET_REMEDY);
-        if e.reason() == Some(Reason::CredentialUnreadable) && !reset {
+        // A lost key, and a key that was not given, have their own way out.
+        if e.reason() == Some(Reason::CredentialUnreadable) && !e.key_not_given() {
             e.with_remedy(format!(
-                "allow athena when the Keychain asks; if the sign-in still does not read, \
-                 remove it with `athena --profile {profile} auth logout --org {org} --patient \
+                "remove it with `athena --profile {profile} auth logout --org {org} --patient \
                  {patient}`, then {again}",
                 org = entry.org,
                 patient = entry.patient,
@@ -904,10 +859,12 @@ mod tests {
     fn an_item_that_does_not_read_names_athenas_commands() {
         struct Unreadable;
         impl SessionStore for Unreadable {
-            fn load(&self, _: &str) -> Result<Option<SmartSession>, CliError> {
-                Err(CliError::Keychain("the item does not read".into())
-                    .because(Reason::CredentialUnreadable)
-                    .with_remedy(pk_med_smart::remedy::CLEAR_AND_SIGN_IN_AGAIN))
+            fn held(&self, _: &str) -> Result<Held<SmartSession>, CliError> {
+                Ok(Held::Lost(
+                    CliError::Keychain("the item does not read".into())
+                        .because(Reason::CredentialUnreadable)
+                        .with_remedy(pk_med_smart::remedy::CLEAR_AND_SIGN_IN_AGAIN),
+                ))
             }
             fn save(&self, _: &SmartSession) -> Result<(), CliError> {
                 Ok(())

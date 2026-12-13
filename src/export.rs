@@ -349,6 +349,10 @@ fn skip_or_fail<W: Write>(
     id: Option<&str>,
     search: Option<String>,
 ) -> Result<(), CliError> {
+    // No token for this request is none for the next one either.
+    if let Some(e) = client.failed() {
+        return Err(e);
+    }
     let tripped = client.tripped();
     let code = match (error.base(), error.reason()) {
         (_, Some(Reason::Forbidden)) => code::FORBIDDEN,

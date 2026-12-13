@@ -130,12 +130,19 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 Every command takes `--json`. Every command that uses a sign-in (`auth`,
 `patients`, `records`, `documents`, `api`) takes `--profile <NAME>`; there is
 no default, and a missing or unknown profile is exit 2, listing the ones
-configured. The other commands, `auth reset` among them, refuse it. Exit codes: 0
-ok, 1 other errors (a denied keychain read among them), 2 usage, 3 sign-in
-needed or refused, or the keychain refused or did not answer, 4 not found, 5
-the practice, the network or the keychain could not be reached, 6
-confirmation needed. A command stopped by a keychain read deletes no sign-in;
-run it again once the keychain answers. With
+configured. The other commands, `auth reset` among them, refuse it.
+
+| Exit code | When |
+| --- | --- |
+| 0 | ok |
+| 1 | other errors. From the keychain: the vault's key is lost (`athena auth reset`; `reason` is `vault_key_unusable`), or it was not given: its dialog was denied, or the keychain is locked with nobody to ask (`key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 2 | usage |
+| 3 | no sign-in is stored, athenahealth refused it, or it was signed in as another login while the command ran (`account_mismatch`) |
+| 4 | not found |
+| 5 | the practice or the network failed, partway through an export too; the keychain is out of reach (`keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another athena held the lock on the stored sign-ins for too long |
+| 6 | confirmation needed |
+
+A command that a keychain read stopped has deleted no sign-in. With
 `--json` an error prints `{"error": {"code", "message"}}`, and `reason`
 and `remedy` when it has them (`no_client` for a missing client id).
 
@@ -215,6 +222,23 @@ sign-ins v0.4.0 holds. v0.3.0 renamed the account from
 Keychain prompt was denied) the patient stays listed so `auth logout` can be
 run again, or `security delete-generic-password -s piekstra.athena -a
 <practice profile>/<patient>` removes it by hand.
+
+### Upgrading to v0.7.2
+
+Upgrading needs nothing, and going back to v0.7.1 works. Scripts change where they
+relied on one of these:
+
+- `auth status` was exit 0, with every sign-in unusable, when the keychain did not
+  give the vault's key or the key is lost. It is now that error (exit 1 or 5).
+- `records export` ends incomplete and `documents download --all` stops, both with
+  exit 5, when a token cannot be renewed partway for another reason than a refusal
+  (a server error, no connection). They skipped what was left and were exit 0.
+- `error.reason` was `credential_unreadable` for anything the keychain did not
+  give. It is now `key_not_read`, `keychain_unreachable` or `vault_key_unusable`,
+  and `credential_unreadable` only for a sign-in that does not read. A read that
+  the keychain refused is exit 1 (it was 3).
+- `profiles remove` is exit 5, with nothing removed, when the keychain is out of
+  reach.
 
 ### Upgrading to v0.7.0, and going back
 

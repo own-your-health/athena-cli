@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use pk_cli_auth::oauth::{ClientAuth, OAuthClient};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::token::DEFAULT_SKEW_SECS;
 use pk_cli_core::{block_on, CliError, Reason};
 use pk_cli_http::BlockingTransport;
 use pk_cli_secrets::Secret;
@@ -68,13 +67,14 @@ pub fn remedied(profile: Option<&str>, org: &str, error: CliError) -> CliError {
 pub struct Live {
     /// The login profile the session belongs to, for a remedy.
     profile: Option<String>,
-    account: String,
     store: Store,
     lock: RefreshLock,
     oauth: OAuthClient<BlockingTransport>,
     /// The client the tokens were issued to, which renews them.
     client_id: String,
     current: Arc<Mutex<SmartSession>>,
+    /// The first renewal that failed: the run has no token to go on with.
+    failed: Arc<Mutex<Option<CliError>>>,
 }
 
 impl Live {
@@ -101,12 +101,12 @@ impl Live {
     ) -> Result<Live, CliError> {
         let live = Live {
             profile: profile.map(str::to_string),
-            account: session.account(),
             client_id: session.client_id.clone(),
             oauth: OAuthClient::new(transport, BIN, VERSION),
             store,
             lock,
             current: Arc::new(Mutex::new(session)),
+            failed: Arc::default(),
         };
         live.bearer(None)?;
         Ok(live)
@@ -124,21 +124,31 @@ impl Live {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The renewal that failed, when one did: the run has no token to go on with.
+    pub fn failed(&self) -> Option<CliError> {
+        let failed = self.failed.lock();
+        failed.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// The bearer for the next request: the current token, renewed first
     /// when it has lapsed or was refused before, or after athenahealth
-    /// refused `refused`, a renewed one.
+    /// refused `refused`, a renewed one. The first failure is the run's: an
+    /// export of many requests asks for no token again for each, and stops.
     pub fn bearer(&self, refused: Option<&Secret>) -> Result<Secret, CliError> {
+        if let Some(e) = self.failed() {
+            return Err(e);
+        }
+        let bearer = self.renewed_bearer(refused);
+        if let Err(e) = &bearer {
+            let failed = self.failed.lock();
+            *failed.unwrap_or_else(PoisonError::into_inner) = Some(e.clone());
+        }
+        bearer
+    }
+
+    fn renewed_bearer(&self, refused: Option<&Secret>) -> Result<Secret, CliError> {
         let at = now();
-        let current = self.session();
-        let presented = match refused {
-            Some(refused) => refused.expose().to_string(),
-            None if current.refused_at.is_some()
-                || current.tokens.is_expired(at, DEFAULT_SKEW_SECS) =>
-            {
-                current.tokens.access_token.clone()
-            }
-            None => return Ok(current.bearer()),
-        };
+        let mut current = self.session();
         let client = ClientAuth::public(self.client_id.clone());
         let renewer = Renewer::new(
             &*self.store,
@@ -147,7 +157,15 @@ impl Live {
             &client,
             &Athenahealth,
         );
-        match renewer.after_refusal(&self.account, &presented, at) {
+        // Each holds the stored session against the one this run has.
+        let renewed = match refused {
+            Some(refused) => {
+                current.tokens.access_token = refused.expose().to_string();
+                renewer.after_refusal(&current, at)
+            }
+            None => renewer.keep_fresh(&current, at),
+        };
+        match renewed {
             Ok(renewed) => {
                 let bearer = renewed.bearer();
                 *self.current() = renewed;
@@ -234,6 +252,11 @@ impl Client {
 
     pub fn patient(&self) -> &str {
         &self.patient
+    }
+
+    /// Why this run has no token to go on with ([`Live::failed`]).
+    pub fn failed(&self) -> Option<CliError> {
+        self.live.failed()
     }
 
     /// The session as it stands after this client's renewals, for the index.
