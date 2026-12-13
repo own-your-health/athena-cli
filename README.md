@@ -223,7 +223,7 @@ Keychain prompt was denied) the patient stays listed so `auth logout` can be
 run again, or `security delete-generic-password -s piekstra.athena -a
 <practice profile>/<patient>` removes it by hand.
 
-### Upgrading to v0.7.2
+### Upgrading to v0.8.0
 
 Upgrading needs nothing, and going back to v0.7.1 works. Scripts change where they
 relied on one of these:
