@@ -2,6 +2,54 @@
 
 Releases before v0.7.1 are described on the repository's releases page.
 
+## v0.8.0
+
+On cli-common v0.56.0 and medical-common v0.6.19.
+
+**Breaking**
+
+- `records export` and `documents download --all` stop with exit 5 when a token
+  cannot be renewed partway for another reason than a refusal. They skipped what
+  was left and were exit 0.
+- `auth status` returns the keychain's error when the vault's key was not given
+  (exit 1), is lost (exit 1) or is out of reach (exit 5). It was exit 0, with
+  `usable: false` for each sign-in.
+- `error.reason` was `credential_unreadable` for anything the keychain did not give.
+  It is `key_not_read` for a key that was not given, `keychain_unreachable` for a
+  keychain out of reach and `vault_key_unusable` for a lost key.
+  `credential_unreadable` is now only a sign-in that does not read.
+- A keychain read that was refused is exit 1 (was 3). While the dialog is open,
+  athena waits.
+- `profiles remove` is exit 5, with nothing removed, when the keychain is out of
+  reach.
+- A command that still runs with a sign-in that `auth logout`, `profiles remove` or
+  `auth reset` removed stops at its next request (exit 3, `no_credential`). It went
+  on until its token lapsed.
+- `--version` adds the commit and the build time after the number, as `info` now has
+  them too (`build`). `-V` prints the number alone.
+
+**New**
+
+- `auth key` (`auth-key/v1`, `--no-dialog`, `--wait <SECONDS>`) asks the keychain
+  for the vault's key and says whether macOS had to ask. Run it first after an
+  install.
+
+**Fixed**
+
+- An export whose token could not be renewed partway, with athenahealth's token
+  endpoint answering a 5xx or nothing, asked that endpoint again for every request
+  left and said `"complete": true`. It asks once, and the stream ends incomplete.
+  medrec then keeps what it has and tries again.
+- `auth status` called a profile signed out when the keychain did not give the
+  key. One damaged sign-in, and one that a newer athena stored, are still named in
+  their own row.
+- A command keeps to the sign-in it started with: a renewal of another patient's
+  or another login's is refused, exit 3, `account_mismatch`, with nothing sent.
+- A sign-in that a newer athena stored, in whatever shape, is neither replaced nor
+  called damaged.
+
+Nothing to do for sign-ins. Going back to v0.7.1 works.
+
 ## v0.7.1
 
 - **Fixed: a failed keychain read made `auth logout` delete a sign-in without

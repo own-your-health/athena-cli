@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use pk_cli_auth::oauth::{ClientAuth, OAuthClient};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::token::DEFAULT_SKEW_SECS;
 use pk_cli_core::{block_on, CliError, Reason};
 use pk_cli_http::BlockingTransport;
 use pk_cli_secrets::Secret;
@@ -68,7 +67,6 @@ pub fn remedied(profile: Option<&str>, org: &str, error: CliError) -> CliError {
 pub struct Live {
     /// The login profile the session belongs to, for a remedy.
     profile: Option<String>,
-    account: String,
     store: Store,
     lock: RefreshLock,
     oauth: OAuthClient<BlockingTransport>,
@@ -101,7 +99,6 @@ impl Live {
     ) -> Result<Live, CliError> {
         let live = Live {
             profile: profile.map(str::to_string),
-            account: session.account(),
             client_id: session.client_id.clone(),
             oauth: OAuthClient::new(transport, BIN, VERSION),
             store,
@@ -126,19 +123,11 @@ impl Live {
 
     /// The bearer for the next request: the current token, renewed first
     /// when it has lapsed or was refused before, or after athenahealth
-    /// refused `refused`, a renewed one.
+    /// refused `refused`, a renewed one. The first error is the run's
+    /// (`FhirClient::bearer_with`).
     pub fn bearer(&self, refused: Option<&Secret>) -> Result<Secret, CliError> {
         let at = now();
-        let current = self.session();
-        let presented = match refused {
-            Some(refused) => refused.expose().to_string(),
-            None if current.refused_at.is_some()
-                || current.tokens.is_expired(at, DEFAULT_SKEW_SECS) =>
-            {
-                current.tokens.access_token.clone()
-            }
-            None => return Ok(current.bearer()),
-        };
+        let mut current = self.session();
         let client = ClientAuth::public(self.client_id.clone());
         let renewer = Renewer::new(
             &*self.store,
@@ -147,7 +136,15 @@ impl Live {
             &client,
             &Athenahealth,
         );
-        match renewer.after_refusal(&self.account, &presented, at) {
+        // Each holds the stored session against the one this run has.
+        let renewed = match refused {
+            Some(refused) => {
+                current.tokens.access_token = refused.expose().to_string();
+                renewer.after_refusal(&current, at)
+            }
+            None => renewer.keep_fresh(&current, at),
+        };
+        match renewed {
             Ok(renewed) => {
                 let bearer = renewed.bearer();
                 *self.current() = renewed;
@@ -234,6 +231,12 @@ impl Client {
 
     pub fn patient(&self) -> &str {
         &self.patient
+    }
+
+    /// `error`, when the run can go on without what it was for; as the error,
+    /// the failed renewal that ended the run (`FhirClient::skippable`).
+    pub fn skippable(&self, error: CliError) -> Result<CliError, CliError> {
+        self.fhir.skippable(error)
     }
 
     /// The session as it stands after this client's renewals, for the index.

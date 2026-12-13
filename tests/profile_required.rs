@@ -19,6 +19,7 @@ fn commands() -> Commands {
                 &["--org", "clinic", "--from", "a", "--to", "b"],
                 Login,
             ),
+            ("auth key", &[], Nothing),
             ("auth reset", &[], Nothing),
             ("patients list", &[], Records),
             ("records export", &["--ndjson"], Records),

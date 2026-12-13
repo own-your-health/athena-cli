@@ -350,9 +350,13 @@ fn skip_or_fail<W: Write>(
     search: Option<String>,
 ) -> Result<(), CliError> {
     let tripped = client.tripped();
+    // This read can be the one whose renewal fails, so it comes before the question
+    // whether the run goes on.
+    let alone = error.reason() == Some(Reason::CredentialRefused) && refused_alone(client);
+    let error = client.skippable(error)?;
     let code = match (error.base(), error.reason()) {
         (_, Some(Reason::Forbidden)) => code::FORBIDDEN,
-        (_, Some(Reason::CredentialRefused)) if refused_alone(client) => {
+        (_, Some(Reason::CredentialRefused)) if alone => {
             w.skip(Skip {
                 resource_type: resource_type.map(Into::into),
                 id: id.map(Into::into),

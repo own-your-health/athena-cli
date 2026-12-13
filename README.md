@@ -118,6 +118,7 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `profiles migrate <NAME> --org <ORG> --patient <ID\|LABEL>...` | Move sign-ins stored before v0.4.0 into a profile (`profile-migrate/v1`); `profiles list` shows them |
 | `auth login --org <ORG> [--label <WHO>]` | Standalone patient launch in the profile's own Chrome window (PKCE, loopback); one sign-in per patient record. It refuses a grant with no read scope and names the types a partial grant leaves out (`types_not_granted`). A second sign-in for the same patient replaces the first and revokes the tokens the first held alone (nothing, when both are one renewed grant) |
 | `auth status` / `auth logout` | Each sign-in's state (`auth-status/v1`), with whether each environment's client id is configured (`clients`, the id by its last four characters). Each sign-in shows its own client id the same way (`client_id_ends_with`), left out for an id under 12 characters; remove one or all |
+| `auth key [--no-dialog] [--wait <SECONDS>]` | Ask the keychain for the vault's key and say what it did (`auth-key/v1`). Run it first after an install, at the screen |
 | `auth reset` | Remove every sign-in in the vault, and its key (`auth-reset/v1`), for a key that is lost or damaged. Every `--config` shares the vault, so this covers the profiles of all of them. It revokes nothing. It asks first, saying how many entries no profile in this config has when the vault can be listed without a dialog, or takes `--force` |
 | `auth relabel --org <ORG> --from <LABEL> --to <LABEL>` | Rename a sign-in's label (`auth-relabel/v1`), in the local index only: no keychain, no network |
 | `patients list [--org <ORG>]` | The patients signed in, each with `self` or `proxy` (`patient-list/v1`) |
@@ -130,12 +131,19 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 Every command takes `--json`. Every command that uses a sign-in (`auth`,
 `patients`, `records`, `documents`, `api`) takes `--profile <NAME>`; there is
 no default, and a missing or unknown profile is exit 2, listing the ones
-configured. The other commands, `auth reset` among them, refuse it. Exit codes: 0
-ok, 1 other errors (a denied keychain read among them), 2 usage, 3 sign-in
-needed or refused, or the keychain refused or did not answer, 4 not found, 5
-the practice, the network or the keychain could not be reached, 6
-confirmation needed. A command stopped by a keychain read deletes no sign-in;
-run it again once the keychain answers. With
+configured. The other commands, `auth reset` among them, refuse it.
+
+| Exit code | When |
+| --- | --- |
+| 0 | ok |
+| 1 | other errors. From the keychain, for every command but `auth key`: the vault's key is lost (`athena auth reset`; `reason` is `vault_key_unusable`), or it was not given: its dialog was denied, or the keychain is locked with nobody to ask (`key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 2 | usage |
+| 3 | no sign-in is stored, athenahealth refused it, or it was signed in as another login while the command ran (`account_mismatch`). Also `auth key` when it was not given the vault's key: a denied dialog, `--no-dialog` when one is needed, or `--wait` ran out (`key_not_read`; nothing is lost) |
+| 4 | not found |
+| 5 | the practice or the network failed, partway through an export too; the keychain is out of reach (`keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another athena held the lock on the stored sign-ins for too long |
+| 6 | confirmation needed |
+
+A command that a keychain read stopped has deleted no sign-in. With
 `--json` an error prints `{"error": {"code", "message"}}`, and `reason`
 and `remedy` when it has them (`no_client` for a missing client id).
 
@@ -215,6 +223,28 @@ sign-ins v0.4.0 holds. v0.3.0 renamed the account from
 Keychain prompt was denied) the patient stays listed so `auth logout` can be
 run again, or `security delete-generic-password -s piekstra.athena -a
 <practice profile>/<patient>` removes it by hand.
+
+### Upgrading to v0.8.0
+
+Upgrading needs nothing, and going back to v0.7.1 works. Scripts change where they
+relied on one of these:
+
+- `auth status` was exit 0, with every sign-in unusable, when the keychain did not
+  give the vault's key or the key is lost. It is now that error (exit 1 or 5).
+- `records export` ends incomplete and `documents download --all` stops, both with
+  exit 5, when a token cannot be renewed partway for another reason than a refusal
+  (a server error, no connection). They skipped what was left and were exit 0.
+- `error.reason` was `credential_unreadable` for anything the keychain did not
+  give. It is now `key_not_read`, `keychain_unreachable` or `vault_key_unusable`,
+  and `credential_unreadable` only for a sign-in that does not read. A read that
+  the keychain refused is exit 1 (it was 3).
+- `profiles remove` is exit 5, with nothing removed, when the keychain is out of
+  reach.
+- A command that still runs with a sign-in that was removed (`auth logout`, `profiles
+  remove`, `auth reset`) stops at its next request, exit 3. It went on until its
+  token lapsed.
+- `athena --version` adds the commit and the build time after the number. `athena -V`
+  prints the number alone.
 
 ### Upgrading to v0.7.0, and going back
 

@@ -25,7 +25,8 @@ on this repository. Please do not open a public issue.
   name never finds the earlier one's sign-ins.
 - **Removal**: `profiles remove` deletes the browser profile, then revokes and
   deletes the sign-ins, then drops the profile. With the vault's key lost or
-  refused, or Chrome open on the profile, it changes nothing. `auth logout`
+  refused, the keychain out of reach, or Chrome open on the profile, it changes
+  nothing. `auth logout`
   revokes and deletes sign-ins and leaves the browser profile. A keychain
   that denies the read, does not answer or is out of reach stops it, and a
   new sign-in, with nothing revoked or deleted; only a sign-in that can never

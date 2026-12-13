@@ -27,7 +27,10 @@
 //! "error calling the PDP service" outcome, while every other request works),
 //! `withdrawn` (the RelatedPerson search revokes every token, as a sign-in
 //! withdrawn mid-export, and answers 401), `no-patient` (the token answer
-//! has no `patient`, SMART's launch context parameter).
+//! has no `patient`, SMART's launch context parameter), `token-down` (the first
+//! Binary read ends every access token, and the token endpoint answers 503 to a
+//! renewal), `second-renewal-down` (the same, with the 503 from the second renewal
+//! on).
 //!
 //! In every mode, a MedicationRequest search without `intent` answers 403 with
 //! athenahealth's "required parameter combinations" outcome.
@@ -186,6 +189,19 @@ impl Mock {
 
     pub fn refresh_scopes(&self) -> Vec<String> {
         self.state.lock().unwrap().refresh_scopes.clone()
+    }
+
+    /// Take these two as tokens issued before.
+    pub fn accept(&self, access: &str, refresh: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.access.push(access.into());
+        s.refresh.push(refresh.into());
+    }
+
+    /// How often the token endpoint was asked.
+    pub fn token_requests(&self) -> usize {
+        let asked = |(_, path): &&(String, String)| path == "/oauth2/v1/token";
+        self.requests().iter().filter(asked).count()
     }
 
     /// Refuse every access token issued so far, as an expiry would.
@@ -372,6 +388,10 @@ impl Mock {
             "refresh_token" => {
                 s.refresh_grants += 1;
                 s.refresh_scopes.push(get("scope"));
+                let second = s.mode == "second-renewal-down" && s.refresh_grants > 1;
+                if s.mode == "token-down" || second {
+                    return json(503, "{\"error\":\"temporarily_unavailable\"}");
+                }
                 if s.mode == "revoked" || !s.refresh.contains(&get("refresh_token")) {
                     return json(400, "{\"error\":\"invalid_grant\",\"error_description\":\"The refresh token is invalid or expired.\"}");
                 }
@@ -409,6 +429,11 @@ impl Mock {
             .to_string();
         let base = self.fhir_base();
         let mut s = self.state.lock().unwrap();
+        if ["token-down", "second-renewal-down"].contains(&s.mode.as_str())
+            && path.starts_with("Binary/")
+        {
+            s.access.clear();
+        }
         if s.mode == "expired" || !s.access.contains(&token) {
             return fhir_json(401, fixture("outcome-expired").unwrap());
         }
