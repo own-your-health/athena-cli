@@ -136,9 +136,9 @@ configured. The other commands, `auth reset` among them, refuse it.
 | Exit code | When |
 | --- | --- |
 | 0 | ok |
-| 1 | other errors. From the keychain: the vault's key is lost (`athena auth reset`; `reason` is `vault_key_unusable`), or it was not given: its dialog was denied, or the keychain is locked with nobody to ask (`key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 1 | other errors. From the keychain, for every command but `auth key`: the vault's key is lost (`athena auth reset`; `reason` is `vault_key_unusable`), or it was not given: its dialog was denied, or the keychain is locked with nobody to ask (`key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
 | 2 | usage |
-| 3 | no sign-in is stored, athenahealth refused it, or it was signed in as another login while the command ran (`account_mismatch`) |
+| 3 | no sign-in is stored, athenahealth refused it, or it was signed in as another login while the command ran (`account_mismatch`). Also `auth key` when it was not given the vault's key: a denied dialog, `--no-dialog` when one is needed, or `--wait` ran out (`key_not_read`; nothing is lost) |
 | 4 | not found |
 | 5 | the practice or the network failed, partway through an export too; the keychain is out of reach (`keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another athena held the lock on the stored sign-ins for too long |
 | 6 | confirmation needed |
