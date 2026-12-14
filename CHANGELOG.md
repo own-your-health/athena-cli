@@ -2,6 +2,34 @@
 
 Releases before v0.7.1 are described on the repository's releases page.
 
+## v0.9.0
+
+On cli-common v0.57.0 and medical-common v0.6.21 (from v0.56.0 and v0.6.19).
+
+- **`auth-reset/v1` counts what went as `entries_removed`**, the field of the
+  family's shared document (cli-common DESIGN §2.5), with `ended_at_provider:
+  false`. `sign_ins_removed`, the same count, is still there and deprecated: it
+  goes at the next minor version; read `entries_removed`. Its `remedy` names the
+  sign-in of each profile and practice of this config that the index listed
+  (`athena --profile <NAME> auth login --org <ORG>`), and the line on stdout says
+  it.
+- **A command that nobody watches no longer waits for ever for the keychain.**
+  Without a terminal it ends after 60 seconds with exit 3 (`key_not_read`). Do not
+  run it again at once, since each run raises another dialog: answer the dialog,
+  or run `athena auth key` at the screen and choose Always Allow.
+  `ATHENA_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none.
+- **A missing, unknown or malformed `--profile` has a reason in the JSON error**:
+  `profile_required`, `profile_unknown`, `profile_invalid`. Exit 2, as before.
+- **Going back**: the first `profiles add`, `rename` or `migrate` of this release
+  keeps the config as it was, in `config.json.before-storage-names`. To return to
+  v0.8.0, install it and put that file in the place of `config.json`. Profiles
+  added since are not in it.
+- New: `records export --ndjson` that fails before its stream begins ends stderr
+  with its `--json` error document, so medrec reads its reason. stdout stays the
+  stream, or empty.
+- `auth key` returns its exit code to `main`; what it prints and exits with are as
+  before.
+
 ## v0.8.0
 
 On cli-common v0.56.0 and medical-common v0.6.19.

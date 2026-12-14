@@ -563,13 +563,22 @@ impl Ctx {
 pub fn main() {
     let cli = Cli::parse();
     let json = cli.common.json;
+    // An export that fails before its stream began: after the line people
+    // read, its `--json` document as stderr's last line, for medrec to read
+    // its reason (medical-common v0.6.20). One that failed after the header
+    // ended its stream and exited already.
+    let ndjson = matches!(&cli.command, Command::Records(RecordsCmd::Export(a)) if a.ndjson);
     match run(cli) {
-        Ok(()) => {}
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
+        Err(e) if ndjson && !json => std::process::exit(pk_med_records::fail_before_header(&e)),
         Err(e) => std::process::exit(output::fail(&e, json)),
     }
 }
 
-pub fn run(cli: Cli) -> Result<(), CliError> {
+/// The command; `Ok` with the exit code a report gave (`auth key`, whose
+/// report is printed already).
+pub fn run(cli: Cli) -> Result<i32, CliError> {
     if let Some(path) = &cli.config {
         if path.as_os_str().is_empty() {
             return Err(CliError::Usage("--config needs a path".into()));
@@ -602,17 +611,14 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
     if let Some(command) = uses_no_sign_in {
         refuse_profile(ctx.profile.as_deref(), BIN, command)?;
     }
-    match cli.command {
+    let done = match cli.command {
         Command::Auth(AuthCmd::Login(args)) => auth_login(&ctx, args),
         Command::Auth(AuthCmd::Status(select)) => auth_status(&ctx, &select),
         Command::Auth(AuthCmd::Logout(args)) => auth_logout(&ctx, args),
         Command::Auth(AuthCmd::Relabel(args)) => auth_relabel(&ctx, args),
         Command::Auth(AuthCmd::Key(args)) => {
             let check = ctx.vault()?.check_key(&args)?;
-            match check.map_failure(session::lost_key).emit(ctx.json) {
-                0 => Ok(()),
-                code => std::process::exit(code),
-            }
+            return Ok(check.map_failure(session::lost_key).emit(ctx.json));
         }
         Command::Auth(AuthCmd::Reset { force }) => {
             let what = "remove every --config's sign-ins and the vault's key";
@@ -642,7 +648,8 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         }
         Command::Registration(args) => registration_cmd(&ctx, &args),
         Command::Info => info(&ctx),
-    }
+    };
+    done.map(|()| 0)
 }
 
 fn registration_cmd(ctx: &Ctx, args: &RegistrationArgs) -> Result<(), CliError> {
@@ -1240,21 +1247,62 @@ fn reset_question(ctx: &Ctx) -> String {
 /// finished by another.
 fn auth_reset(ctx: &Ctx) -> Result<(), CliError> {
     let vault = ctx.vault()?;
+    // Who signs in again, and at which practice: the profiles of this config
+    // whose sign-ins the index lists, read before it is reset.
+    let again = sign_in_again(ctx);
     let removed = ctx.lock()?.forget(|| {
         let removed = vault.clear()?;
         ctx.update_index(|index| Ok(index.reset()))?;
         Ok(removed)
     })?;
+    // The family's `auth-reset/v1` (cli-common DESIGN §2.5); `sign_ins_removed`
+    // is v0.8's name for the count, deprecated, and goes at the next minor.
+    let mut v = json!({
+        "schema": "auth-reset/v1",
+        "entries_removed": removed,
+        "sign_ins_removed": removed,
+        "ended_at_provider": false,
+    });
+    if !again.is_empty() {
+        v["remedy"] = format!("sign in again: {}", again.join(", ")).into();
+    }
     if ctx.json {
-        output::json(&json!({ "schema": "auth-reset/v1", "sign_ins_removed": removed }));
+        output::json(&v);
     } else {
         println!(
             "Removed {removed} sign-ins and the vault's key. Their tokens were not revoked: each \
-             lapses 90 days after its last use. Sign in again with `athena --profile <NAME> auth \
-             login --org <ORG>`."
+             lapses 90 days after its last use."
         );
+        match v["remedy"].as_str() {
+            Some(r) => println!("{}{}", r[..1].to_uppercase(), &r[1..]),
+            None => {
+                println!("Sign in again with `athena --profile <NAME> auth login --org <ORG>`.")
+            }
+        }
     }
     Ok(())
+}
+
+/// The sign-in command of each profile of this config and practice that the
+/// index lists a sign-in for, once each; none when the config or the index
+/// does not read.
+fn sign_in_again(ctx: &Ctx) -> Vec<String> {
+    let (Ok(profiles), Ok(index)) = (ctx.profiles(), ctx.index()) else {
+        return Vec::new();
+    };
+    let mut again = std::collections::BTreeSet::new();
+    for name in profiles.names() {
+        let Ok(stored) = profiles.stored(name) else {
+            continue;
+        };
+        for entry in index.matching(Some(stored.storage()), None, None) {
+            again.insert(format!(
+                "`{BIN} --profile {name} auth login --org {}`",
+                entry.org
+            ));
+        }
+    }
+    again.into_iter().collect()
 }
 
 fn auth_relabel(ctx: &Ctx, args: RelabelCmd) -> Result<(), CliError> {
@@ -2389,7 +2437,14 @@ fn records_export(ctx: &Ctx, args: ExportCmd) -> Result<(), CliError> {
     if args.ndjson {
         // stdout is the stream: an error goes to stderr alone, whatever
         // --json says, so stdout holds nothing that is not the stream.
-        if let Err(e) = export_to_stdout(ctx, &args) {
+        // One that fails before its header ends stderr with its `--json`
+        // document too, for medrec to read its reason (medical-common
+        // v0.6.20); one that failed after it ended its stream, saying why.
+        let prepared = match prepare_export(ctx, &args) {
+            Ok(p) => p,
+            Err(e) => std::process::exit(pk_med_records::fail_before_header(&e)),
+        };
+        if let Err(e) = export_to_stdout(ctx, &args, prepared) {
             eprintln!("error: {e}");
             std::process::exit(e.exit_code());
         }
@@ -2475,13 +2530,13 @@ fn rfc3339(at: u64) -> String {
     dates::fmt_rfc3339(at as i64)
 }
 
-fn export_to_stdout(ctx: &Ctx, args: &ExportCmd) -> Result<(), CliError> {
+fn export_to_stdout(ctx: &Ctx, args: &ExportCmd, prepared: Prepared) -> Result<(), CliError> {
     let Prepared {
         entry,
         stored,
         header,
         client,
-    } = prepare_export(ctx, args)?;
+    } = prepared;
     let since = args.since.as_deref();
     let stdout = std::io::stdout();
     let written = export::write_stream(BufWriter::new(stdout.lock()), &header, now_rfc3339, |w| {
