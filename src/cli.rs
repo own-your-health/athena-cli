@@ -563,13 +563,24 @@ impl Ctx {
 pub fn main() {
     let cli = Cli::parse();
     let json = cli.common.json;
+    // An export that fails before its stream began: after the line people
+    // read, its `--json` document as stderr's last line, for medrec to read
+    // its reason (medical-common v0.6.20). One that failed after the header
+    // ended its stream and exited already.
+    let ndjson = matches!(&cli.command, Command::Records(RecordsCmd::Export(a)) if a.ndjson);
     match run(cli) {
-        Ok(()) => {}
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
+        // With `--json` too: stdout is the stream's alone, as the handler
+        // keeps it, so the document goes to stderr all the same.
+        Err(e) if ndjson => std::process::exit(pk_med_records::fail_before_header(&e)),
         Err(e) => std::process::exit(output::fail(&e, json)),
     }
 }
 
-pub fn run(cli: Cli) -> Result<(), CliError> {
+/// The command; `Ok` with the exit code a report gave (`auth key`, whose
+/// report is printed already).
+pub fn run(cli: Cli) -> Result<i32, CliError> {
     if let Some(path) = &cli.config {
         if path.as_os_str().is_empty() {
             return Err(CliError::Usage("--config needs a path".into()));
@@ -602,17 +613,14 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
     if let Some(command) = uses_no_sign_in {
         refuse_profile(ctx.profile.as_deref(), BIN, command)?;
     }
-    match cli.command {
+    let done = match cli.command {
         Command::Auth(AuthCmd::Login(args)) => auth_login(&ctx, args),
         Command::Auth(AuthCmd::Status(select)) => auth_status(&ctx, &select),
         Command::Auth(AuthCmd::Logout(args)) => auth_logout(&ctx, args),
         Command::Auth(AuthCmd::Relabel(args)) => auth_relabel(&ctx, args),
         Command::Auth(AuthCmd::Key(args)) => {
             let check = ctx.vault()?.check_key(&args)?;
-            match check.map_failure(session::lost_key).emit(ctx.json) {
-                0 => Ok(()),
-                code => std::process::exit(code),
-            }
+            return Ok(check.map_failure(session::lost_key).emit(ctx.json));
         }
         Command::Auth(AuthCmd::Reset { force }) => {
             let what = "remove every --config's sign-ins and the vault's key";
@@ -642,7 +650,8 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         }
         Command::Registration(args) => registration_cmd(&ctx, &args),
         Command::Info => info(&ctx),
-    }
+    };
+    done.map(|()| 0)
 }
 
 fn registration_cmd(ctx: &Ctx, args: &RegistrationArgs) -> Result<(), CliError> {
@@ -1239,22 +1248,92 @@ fn reset_question(ctx: &Ctx) -> String {
 /// can be read. The vault goes first, so a reset that stopped partway is
 /// finished by another.
 fn auth_reset(ctx: &Ctx) -> Result<(), CliError> {
+    let v = reset_done(ctx)?;
+    if ctx.json {
+        output::json(&v);
+    } else {
+        println!("{}", reset_text(&v));
+    }
+    Ok(())
+}
+
+/// What `auth reset` prints without `--json`: the count, then the remedy, or
+/// the sign-in command when the document has none (nothing listed a sign-in).
+fn reset_text(v: &Value) -> String {
+    let next = match v["remedy"].as_str() {
+        Some(r) => capitalised(r),
+        None => format!("Sign in again with `{BIN} --profile <NAME> auth login --org <ORG>`."),
+    };
+    format!(
+        "Removed {} sign-ins and the vault's key. Their tokens were not revoked: each lapses 90 \
+         days after its last use.\n{next}",
+        v["entries_removed"]
+    )
+}
+
+/// `s` with its first letter upper case, whatever its width in bytes.
+fn capitalised(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The reset itself, and its `auth-reset/v1` document.
+fn reset_done(ctx: &Ctx) -> Result<Value, CliError> {
     let vault = ctx.vault()?;
+    // Who signs in again, and at which practice: the profiles of this config
+    // whose sign-ins the index lists, read before it is reset.
+    let again = sign_in_again(ctx);
     let removed = ctx.lock()?.forget(|| {
         let removed = vault.clear()?;
         ctx.update_index(|index| Ok(index.reset()))?;
         Ok(removed)
     })?;
-    if ctx.json {
-        output::json(&json!({ "schema": "auth-reset/v1", "sign_ins_removed": removed }));
-    } else {
-        println!(
-            "Removed {removed} sign-ins and the vault's key. Their tokens were not revoked: each \
-             lapses 90 days after its last use. Sign in again with `athena --profile <NAME> auth \
-             login --org <ORG>`."
-        );
+    // The family's `auth-reset/v1` (cli-common DESIGN §2.5); `sign_ins_removed`
+    // is v0.8's name for the count, deprecated, and goes at the next minor.
+    let mut v = json!({
+        "schema": "auth-reset/v1",
+        "entries_removed": removed,
+        "sign_ins_removed": removed,
+        "ended_at_provider": false,
+    });
+    match again {
+        Ok(again) if again.is_empty() => {}
+        Ok(again) => v["remedy"] = format!("sign in again: {}", again.join(", ")).into(),
+        // Who signed in is not known: the remedy says so, and why.
+        Err(e) => {
+            v["remedy"] = format!(
+                "sign in again with `{BIN} --profile <NAME> auth login --org <ORG>` for each \
+                 profile that had a sign-in; which ones is not known, since this config or its \
+                 sign-in index did not read: {e}"
+            )
+            .into()
+        }
     }
-    Ok(())
+    Ok(v)
+}
+
+/// The sign-in command of each profile of this config and practice that the
+/// index lists a sign-in for, once each; the error when the config or the
+/// index does not read.
+fn sign_in_again(ctx: &Ctx) -> Result<Vec<String>, CliError> {
+    let profiles = ctx.profiles()?;
+    let index = ctx.index()?;
+    let mut again = std::collections::BTreeSet::new();
+    for name in profiles.names() {
+        let Ok(stored) = profiles.stored(name) else {
+            continue;
+        };
+        for entry in index.matching(Some(stored.storage()), None, None) {
+            again.insert(format!(
+                "`{BIN} --profile {name} auth login --org {}`",
+                entry.org
+            ));
+        }
+    }
+    Ok(again.into_iter().collect())
 }
 
 fn auth_relabel(ctx: &Ctx, args: RelabelCmd) -> Result<(), CliError> {
@@ -2389,7 +2468,15 @@ fn records_export(ctx: &Ctx, args: ExportCmd) -> Result<(), CliError> {
     if args.ndjson {
         // stdout is the stream: an error goes to stderr alone, whatever
         // --json says, so stdout holds nothing that is not the stream.
-        if let Err(e) = export_to_stdout(ctx, &args) {
+        // One that fails before its header ends stderr with its `--json`
+        // document too, for medrec to read its reason (medical-common
+        // v0.6.20); one that failed after it ended its stream, saying why.
+        let prepared = match prepare_export(ctx, &args) {
+            Ok(p) => p,
+            // stdout is the stream's alone, whatever `--json` says.
+            Err(e) => std::process::exit(pk_med_records::fail_before_header(&e)),
+        };
+        if let Err(e) = export_to_stdout(ctx, &args, prepared) {
             eprintln!("error: {e}");
             std::process::exit(e.exit_code());
         }
@@ -2475,13 +2562,13 @@ fn rfc3339(at: u64) -> String {
     dates::fmt_rfc3339(at as i64)
 }
 
-fn export_to_stdout(ctx: &Ctx, args: &ExportCmd) -> Result<(), CliError> {
+fn export_to_stdout(ctx: &Ctx, args: &ExportCmd, prepared: Prepared) -> Result<(), CliError> {
     let Prepared {
         entry,
         stored,
         header,
         client,
-    } = prepare_export(ctx, args)?;
+    } = prepared;
     let since = args.since.as_deref();
     let stdout = std::io::stdout();
     let written = export::write_stream(BufWriter::new(stdout.lock()), &header, now_rfc3339, |w| {
@@ -3003,6 +3090,83 @@ mod tests {
             patients: patients.iter().map(|p| p.to_string()).collect(),
         };
         migrate_with(ctx, args, http)
+    }
+
+    /// `auth reset` counts what went as `entries_removed` (v0.9.0), and as
+    /// `sign_ins_removed` too, deprecated, and names, as its remedy, the
+    /// sign-in of each profile and practice the index listed. The index rows
+    /// and the vault's entries go.
+    #[test]
+    fn a_reset_names_who_signs_in_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        let profile = old_profile(&ctx, "adult1");
+        let mut entry = old_entry("a-1.E-1", "first");
+        entry.storage = Some(profile.storage().clone());
+        let mut index = SessionIndex::default();
+        index.upsert(entry);
+        index.save(&ctx.sessions_path().unwrap()).unwrap();
+        ctx.vault()
+            .unwrap()
+            .put("adult1/clinic/x", &pk_cli_secrets::Secret::new("{}"))
+            .unwrap();
+        let v = reset_done(&ctx).unwrap();
+        assert_eq!(v["schema"], "auth-reset/v1", "{v}");
+        assert_eq!(v["entries_removed"], 1, "{v}");
+        assert_eq!(v["sign_ins_removed"], v["entries_removed"], "{v}");
+        assert_eq!(v["ended_at_provider"], false, "{v}");
+        let org = &ctx.index().unwrap().sessions;
+        assert!(org.is_empty(), "{org:?}");
+        assert!(
+            v["remedy"]
+                .as_str()
+                .unwrap()
+                .starts_with("sign in again: `athena --profile adult1 auth login --org "),
+            "{v}"
+        );
+        let text = reset_text(&v);
+        assert!(
+            text.starts_with("Removed 1 sign-ins and the vault's key."),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nSign in again: `athena --profile adult1 auth login --org "),
+            "{text}"
+        );
+    }
+
+    /// With no sign-in listed, the text names the sign-in command itself.
+    #[test]
+    fn a_reset_with_no_remedy_prints_the_sign_in_command() {
+        let v = json!({"schema": "auth-reset/v1", "entries_removed": 0});
+        let text = reset_text(&v);
+        assert!(
+            text.ends_with(
+                "\nSign in again with `athena --profile <NAME> auth login --org <ORG>`."
+            ),
+            "{text}"
+        );
+    }
+
+    /// A config that does not read: the remedy says who signs in again is not
+    /// known, and why, in place of none.
+    #[test]
+    fn a_reset_whose_config_does_not_read_says_so_in_its_remedy() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        old_profile(&ctx, "adult1");
+        std::fs::write(ctx.config_path().unwrap(), "{broken").unwrap();
+        let v = reset_done(&ctx).unwrap();
+        let remedy = v["remedy"].as_str().unwrap();
+        assert!(remedy.contains("which ones is not known"), "{remedy}");
+        assert!(remedy.contains("auth login --org <ORG>"), "{remedy}");
+    }
+
+    #[test]
+    fn capitalised_takes_the_first_letter_whatever_its_width() {
+        assert_eq!(capitalised("sign in"), "Sign in");
+        assert_eq!(capitalised("été"), "Été");
+        assert_eq!(capitalised(""), "");
     }
 
     #[test]

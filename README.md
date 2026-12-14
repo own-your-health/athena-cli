@@ -119,7 +119,7 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `auth login --org <ORG> [--label <WHO>]` | Standalone patient launch in the profile's own Chrome window (PKCE, loopback); one sign-in per patient record. It refuses a grant with no read scope and names the types a partial grant leaves out (`types_not_granted`). A second sign-in for the same patient replaces the first and revokes the tokens the first held alone (nothing, when both are one renewed grant) |
 | `auth status` / `auth logout` | Each sign-in's state (`auth-status/v1`), with whether each environment's client id is configured (`clients`, the id by its last four characters). Each sign-in shows its own client id the same way (`client_id_ends_with`), left out for an id under 12 characters; remove one or all |
 | `auth key [--no-dialog] [--wait <SECONDS>]` | Ask the keychain for the vault's key and say what it did (`auth-key/v1`). Run it first after an install, at the screen |
-| `auth reset` | Remove every sign-in in the vault, and its key (`auth-reset/v1`), for a key that is lost or damaged. Every `--config` shares the vault, so this covers the profiles of all of them. It revokes nothing. It asks first, saying how many entries no profile in this config has when the vault can be listed without a dialog, or takes `--force` |
+| `auth reset` | Remove every sign-in in the vault, and its key (`auth-reset/v1`), for a key that is lost or damaged. Every `--config` shares the vault, so this covers the profiles of all of them. It revokes nothing. It asks first, saying how many entries no profile in this config has when the vault can be listed without a dialog, or takes `--force`. It counts what went as `entries_removed` (the family's `auth-reset/v1`), and as `sign_ins_removed` too, deprecated: it goes at the next minor version. Its `remedy` names the sign-in of each profile and practice of this config the index listed |
 | `auth relabel --org <ORG> --from <LABEL> --to <LABEL>` | Rename a sign-in's label (`auth-relabel/v1`), in the local index only: no keychain, no network |
 | `patients list [--org <ORG>]` | The patients signed in, each with `self` or `proxy` (`patient-list/v1`) |
 | `records export --patient <ID> [--since D] --ndjson` | Every resource the practice serves to the patient, files included, as `records-stream/v1`. For an athenahealth-wide sign-in, the header names the record's practice: a practice profile with its practice id, else the directory when it lists one name ([docs/api.md](docs/api.md#which-practice-a-record-is-at)) |
@@ -136,12 +136,24 @@ configured. The other commands, `auth reset` among them, refuse it.
 | Exit code | When |
 | --- | --- |
 | 0 | ok |
-| 1 | other errors. From the keychain, for every command but `auth key`: the vault's key is lost (`athena auth reset`; `reason` is `vault_key_unusable`), or it was not given: its dialog was denied, or the keychain is locked with nobody to ask (`key_not_read`; nothing is lost, so run the command again and allow it). While the dialog is open the command waits |
+| 1 | other errors. From the keychain, for every command but `auth key`: the vault's key is lost (`athena auth reset`; `reason` is `vault_key_unusable`), or it was not given at a terminal: its dialog was denied there, or the keychain is locked; nothing is lost, so run the command again and allow it. While the dialog is open the command waits |
 | 2 | usage |
-| 3 | no sign-in is stored, athenahealth refused it, or it was signed in as another login while the command ran (`account_mismatch`). Also `auth key` when it was not given the vault's key: a denied dialog, `--no-dialog` when one is needed, or `--wait` ran out (`key_not_read`; nothing is lost) |
+| 3 | no sign-in is stored, athenahealth refused it, or it was signed in as another login while the command ran (`account_mismatch`). Also the vault's key not given with nobody to answer: a read without a terminal that waited 60 seconds for its dialog (`ATHENA_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none; do not run it again at once, since each run raises another dialog: answer it, or run `athena auth key` at the screen), `profiles leftovers` with `--no-dialog` or `--wait`, and `auth key` whenever it did not get the key (a denied dialog, `--no-dialog` when one is needed, `--wait` ran out) |
 | 4 | not found |
 | 5 | the practice or the network failed, partway through an export too; the keychain is out of reach (`keychain_unreachable`: the process outlived its login session, or runs with another HOME); or another athena held the lock on the stored sign-ins for too long |
 | 6 | confirmation needed |
+
+A key that was not given has `error.reason` `key_not_read`, whatever the exit
+code: exit 1 at a terminal, exit 3 without one past its wait, and exit 3 from
+`auth key` always (cli-common's `auth key` contract, DESIGN.md §1.4). A script
+that must tell "allow the keychain's dialog" from "sign in again" reads
+`error.reason`.
+
+`records export --ndjson` that fails before its stream begins, from a usage
+error or a missing `--profile` to a failed sign-in, prints the error line, then
+its `--json` error document (`{"error": {code, message, reason?, remedy?}}`) as
+the last line of stderr, so medrec reads why; stdout stays empty. With `--json`
+too: stdout is the stream's alone.
 
 A command that a keychain read stopped has deleted no sign-in. With
 `--json` an error prints `{"error": {"code", "message"}}`, and `reason`
@@ -223,6 +235,30 @@ sign-ins v0.4.0 holds. v0.3.0 renamed the account from
 Keychain prompt was denied) the patient stays listed so `auth logout` can be
 run again, or `security delete-generic-password -s piekstra.athena -a
 <practice profile>/<patient>` removes it by hand.
+
+### Upgrading to v0.9.0
+
+Upgrading needs nothing for sign-ins. Scripts change where they relied on one
+of these:
+
+- `auth-reset/v1` counts what went as `entries_removed`, with
+  `ended_at_provider: false` and a `remedy` naming who signs in again.
+  `sign_ins_removed`, the same count, is still there and deprecated: it goes at
+  the next minor version.
+- A command that nobody watches no longer waits for ever for the keychain:
+  without a terminal it ends after 60 seconds with exit 3 (`key_not_read`).
+  `ATHENA_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none.
+- A missing, unknown or malformed `--profile` has a reason in the JSON error:
+  `profile_required`, `profile_unknown`, `profile_invalid`. Exit 2, as before.
+- `records export --ndjson` that fails before its stream begins ends stderr with
+  its error document, with `--json` too. A usage error or a missing `--profile`
+  of `records export --ndjson --json` printed its document on stdout; stdout now
+  stays empty.
+
+Going back: the first `profiles add`, `rename` or `migrate` of this release keeps
+the config as it was, in `config.json.before-storage-names`. To return to
+v0.8.0, install it and put that file in the place of `config.json`. Profiles
+added since are not in it.
 
 ### Upgrading to v0.8.0
 

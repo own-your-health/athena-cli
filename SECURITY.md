@@ -52,6 +52,9 @@ on this repository. Please do not open a public issue.
   nothing that stays.
 - **Records** go to stdout (`--ndjson`) or, for athenahealth's sandbox and
   local test servers only, to a `0600` file in a `0700` directory. Saved
-  documents are `0600`; config and the session index are `0600`.
+  documents are `0600`; config and the session index are `0600`. The first
+  storage name written to the config leaves a copy of it as it was beside it,
+  `config.json.before-storage-names` (`0600` too), for going back to a release
+  before.
 
 `athena` is read-only: it makes no request that changes a record.
