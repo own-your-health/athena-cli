@@ -1246,6 +1246,27 @@ fn reset_question(ctx: &Ctx) -> String {
 /// can be read. The vault goes first, so a reset that stopped partway is
 /// finished by another.
 fn auth_reset(ctx: &Ctx) -> Result<(), CliError> {
+    let v = reset_done(ctx)?;
+    let removed = &v["entries_removed"];
+    if ctx.json {
+        output::json(&v);
+    } else {
+        println!(
+            "Removed {removed} sign-ins and the vault's key. Their tokens were not revoked: each \
+             lapses 90 days after its last use."
+        );
+        match v["remedy"].as_str() {
+            Some(r) => println!("{}{}", r[..1].to_uppercase(), &r[1..]),
+            None => {
+                println!("Sign in again with `athena --profile <NAME> auth login --org <ORG>`.")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The reset itself, and its `auth-reset/v1` document.
+fn reset_done(ctx: &Ctx) -> Result<Value, CliError> {
     let vault = ctx.vault()?;
     // Who signs in again, and at which practice: the profiles of this config
     // whose sign-ins the index lists, read before it is reset.
@@ -1266,21 +1287,7 @@ fn auth_reset(ctx: &Ctx) -> Result<(), CliError> {
     if !again.is_empty() {
         v["remedy"] = format!("sign in again: {}", again.join(", ")).into();
     }
-    if ctx.json {
-        output::json(&v);
-    } else {
-        println!(
-            "Removed {removed} sign-ins and the vault's key. Their tokens were not revoked: each \
-             lapses 90 days after its last use."
-        );
-        match v["remedy"].as_str() {
-            Some(r) => println!("{}{}", r[..1].to_uppercase(), &r[1..]),
-            None => {
-                println!("Sign in again with `athena --profile <NAME> auth login --org <ORG>`.")
-            }
-        }
-    }
-    Ok(())
+    Ok(v)
 }
 
 /// The sign-in command of each profile of this config and practice that the
@@ -3058,6 +3065,40 @@ mod tests {
             patients: patients.iter().map(|p| p.to_string()).collect(),
         };
         migrate_with(ctx, args, http)
+    }
+
+    /// `auth reset` counts what went as `entries_removed` (v0.9.0), and as
+    /// `sign_ins_removed` too, deprecated, and names, as its remedy, the
+    /// sign-in of each profile and practice the index listed. The index rows
+    /// and the vault's entries go.
+    #[test]
+    fn a_reset_names_who_signs_in_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        let profile = old_profile(&ctx, "adult1");
+        let mut entry = old_entry("a-1.E-1", "first");
+        entry.storage = Some(profile.storage().clone());
+        let mut index = SessionIndex::default();
+        index.upsert(entry);
+        index.save(&ctx.sessions_path().unwrap()).unwrap();
+        ctx.vault()
+            .unwrap()
+            .put("adult1/clinic/x", &pk_cli_secrets::Secret::new("{}"))
+            .unwrap();
+        let v = reset_done(&ctx).unwrap();
+        assert_eq!(v["schema"], "auth-reset/v1", "{v}");
+        assert_eq!(v["entries_removed"], 1, "{v}");
+        assert_eq!(v["sign_ins_removed"], v["entries_removed"], "{v}");
+        assert_eq!(v["ended_at_provider"], false, "{v}");
+        let org = &ctx.index().unwrap().sessions;
+        assert!(org.is_empty(), "{org:?}");
+        assert!(
+            v["remedy"]
+                .as_str()
+                .unwrap()
+                .starts_with("sign in again: `athena --profile adult1 auth login --org "),
+            "{v}"
+        );
     }
 
     #[test]

@@ -1059,53 +1059,6 @@ fn auth_reset_needs_force_without_a_terminal() {
     assert_eq!(run_as(&home, &["auth", "reset", "--force"]).0, 2);
 }
 
-/// `auth reset` counts what went as `entries_removed` (0.9.0), and as
-/// `sign_ins_removed` too, deprecated, and names, as its remedy, the sign-in of each profile
-/// and practice the index listed. The index rows go too.
-#[test]
-fn auth_reset_names_who_signs_in_again() {
-    let home = profiled();
-    let state = home.join("athena");
-    let index = state.join("sessions.v2.json");
-    std::fs::write(
-        &index,
-        serde_json::json!({"version": 2, "sessions": [{
-            "profile": "adult1",
-            "org": "clinic",
-            "patient": "a-900001.E-1001",
-            "environment": "production",
-            "fhir_base": "https://api.platform.athenahealth.com/fhir/r4",
-            "stored_at": "2026-01-01T00:00:00Z"
-        }]})
-        .to_string(),
-    )
-    .unwrap();
-    let (code, v, err) = run(&home, &["--json", "auth", "reset", "--force"]);
-    // HOME is a scratch folder: macOS has no keychain to reach there, and the
-    // reset stops with nothing removed.
-    if cfg!(target_os = "macos") {
-        assert_eq!(
-            (code, &v["error"]["reason"]),
-            (5, &"keychain_unreachable".into()),
-            "{v}"
-        );
-        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
-        assert_eq!(kept["sessions"].as_array().unwrap().len(), 1, "{kept}");
-        return;
-    }
-    assert_eq!(code, 0, "{v} {err}");
-    assert_eq!(v["schema"], "auth-reset/v1", "{v}");
-    assert_eq!(v["entries_removed"], 0, "{v}");
-    assert_eq!(v["sign_ins_removed"], v["entries_removed"], "{v}");
-    assert_eq!(v["ended_at_provider"], false, "{v}");
-    assert_eq!(
-        v["remedy"], "sign in again: `athena --profile adult1 auth login --org clinic`",
-        "{v}"
-    );
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
-    assert_eq!(saved["sessions"], serde_json::json!([]), "{saved}");
-}
-
 /// An export that fails before its stream begins ends stderr with its `--json`
 /// error document, for medrec to read its reason; stdout stays empty.
 #[test]
