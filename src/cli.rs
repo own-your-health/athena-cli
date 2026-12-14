@@ -571,7 +571,9 @@ pub fn main() {
     match run(cli) {
         Ok(0) => {}
         Ok(code) => std::process::exit(code),
-        Err(e) if ndjson && !json => std::process::exit(pk_med_records::fail_before_header(&e)),
+        // With `--json` too: stdout is the stream's alone, as the handler
+        // keeps it, so the document goes to stderr all the same.
+        Err(e) if ndjson => std::process::exit(pk_med_records::fail_before_header(&e)),
         Err(e) => std::process::exit(output::fail(&e, json)),
     }
 }
@@ -1247,22 +1249,35 @@ fn reset_question(ctx: &Ctx) -> String {
 /// finished by another.
 fn auth_reset(ctx: &Ctx) -> Result<(), CliError> {
     let v = reset_done(ctx)?;
-    let removed = &v["entries_removed"];
     if ctx.json {
         output::json(&v);
     } else {
-        println!(
-            "Removed {removed} sign-ins and the vault's key. Their tokens were not revoked: each \
-             lapses 90 days after its last use."
-        );
-        match v["remedy"].as_str() {
-            Some(r) => println!("{}{}", r[..1].to_uppercase(), &r[1..]),
-            None => {
-                println!("Sign in again with `athena --profile <NAME> auth login --org <ORG>`.")
-            }
-        }
+        println!("{}", reset_text(&v));
     }
     Ok(())
+}
+
+/// What `auth reset` prints without `--json`: the count, then the remedy, or
+/// the sign-in command when the document has none (nothing listed a sign-in).
+fn reset_text(v: &Value) -> String {
+    let next = match v["remedy"].as_str() {
+        Some(r) => capitalised(r),
+        None => format!("Sign in again with `{BIN} --profile <NAME> auth login --org <ORG>`."),
+    };
+    format!(
+        "Removed {} sign-ins and the vault's key. Their tokens were not revoked: each lapses 90 \
+         days after its last use.\n{next}",
+        v["entries_removed"]
+    )
+}
+
+/// `s` with its first letter upper case, whatever its width in bytes.
+fn capitalised(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// The reset itself, and its `auth-reset/v1` document.
@@ -1284,19 +1299,28 @@ fn reset_done(ctx: &Ctx) -> Result<Value, CliError> {
         "sign_ins_removed": removed,
         "ended_at_provider": false,
     });
-    if !again.is_empty() {
-        v["remedy"] = format!("sign in again: {}", again.join(", ")).into();
+    match again {
+        Ok(again) if again.is_empty() => {}
+        Ok(again) => v["remedy"] = format!("sign in again: {}", again.join(", ")).into(),
+        // Who signed in is not known: the remedy says so, and why.
+        Err(e) => {
+            v["remedy"] = format!(
+                "sign in again with `{BIN} --profile <NAME> auth login --org <ORG>` for each \
+                 profile that had a sign-in; which ones is not known, since this config or its \
+                 sign-in index did not read: {e}"
+            )
+            .into()
+        }
     }
     Ok(v)
 }
 
 /// The sign-in command of each profile of this config and practice that the
-/// index lists a sign-in for, once each; none when the config or the index
-/// does not read.
-fn sign_in_again(ctx: &Ctx) -> Vec<String> {
-    let (Ok(profiles), Ok(index)) = (ctx.profiles(), ctx.index()) else {
-        return Vec::new();
-    };
+/// index lists a sign-in for, once each; the error when the config or the
+/// index does not read.
+fn sign_in_again(ctx: &Ctx) -> Result<Vec<String>, CliError> {
+    let profiles = ctx.profiles()?;
+    let index = ctx.index()?;
     let mut again = std::collections::BTreeSet::new();
     for name in profiles.names() {
         let Ok(stored) = profiles.stored(name) else {
@@ -1309,7 +1333,7 @@ fn sign_in_again(ctx: &Ctx) -> Vec<String> {
             ));
         }
     }
-    again.into_iter().collect()
+    Ok(again.into_iter().collect())
 }
 
 fn auth_relabel(ctx: &Ctx, args: RelabelCmd) -> Result<(), CliError> {
@@ -2449,6 +2473,7 @@ fn records_export(ctx: &Ctx, args: ExportCmd) -> Result<(), CliError> {
         // v0.6.20); one that failed after it ended its stream, saying why.
         let prepared = match prepare_export(ctx, &args) {
             Ok(p) => p,
+            // stdout is the stream's alone, whatever `--json` says.
             Err(e) => std::process::exit(pk_med_records::fail_before_header(&e)),
         };
         if let Err(e) = export_to_stdout(ctx, &args, prepared) {
@@ -3099,6 +3124,49 @@ mod tests {
                 .starts_with("sign in again: `athena --profile adult1 auth login --org "),
             "{v}"
         );
+        let text = reset_text(&v);
+        assert!(
+            text.starts_with("Removed 1 sign-ins and the vault's key."),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nSign in again: `athena --profile adult1 auth login --org "),
+            "{text}"
+        );
+    }
+
+    /// With no sign-in listed, the text names the sign-in command itself.
+    #[test]
+    fn a_reset_with_no_remedy_prints_the_sign_in_command() {
+        let v = json!({"schema": "auth-reset/v1", "entries_removed": 0});
+        let text = reset_text(&v);
+        assert!(
+            text.ends_with(
+                "\nSign in again with `athena --profile <NAME> auth login --org <ORG>`."
+            ),
+            "{text}"
+        );
+    }
+
+    /// A config that does not read: the remedy says who signs in again is not
+    /// known, and why, in place of none.
+    #[test]
+    fn a_reset_whose_config_does_not_read_says_so_in_its_remedy() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        old_profile(&ctx, "adult1");
+        std::fs::write(ctx.config_path().unwrap(), "{broken").unwrap();
+        let v = reset_done(&ctx).unwrap();
+        let remedy = v["remedy"].as_str().unwrap();
+        assert!(remedy.contains("which ones is not known"), "{remedy}");
+        assert!(remedy.contains("auth login --org <ORG>"), "{remedy}");
+    }
+
+    #[test]
+    fn capitalised_takes_the_first_letter_whatever_its_width() {
+        assert_eq!(capitalised("sign in"), "Sign in");
+        assert_eq!(capitalised("été"), "Été");
+        assert_eq!(capitalised(""), "");
     }
 
     #[test]

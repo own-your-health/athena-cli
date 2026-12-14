@@ -149,9 +149,11 @@ code: exit 1 at a terminal, exit 3 without one past its wait, and exit 3 from
 that must tell "allow the keychain's dialog" from "sign in again" reads
 `error.reason`.
 
-`records export --ndjson` that fails before its stream begins prints the error
-line, then its `--json` error document (`{"error": {code, message, reason?,
-remedy?}}`) as the last line of stderr, so medrec reads why; stdout stays empty.
+`records export --ndjson` that fails before its stream begins, from a usage
+error or a missing `--profile` to a failed sign-in, prints the error line, then
+its `--json` error document (`{"error": {code, message, reason?, remedy?}}`) as
+the last line of stderr, so medrec reads why; stdout stays empty. With `--json`
+too: stdout is the stream's alone.
 
 A command that a keychain read stopped has deleted no sign-in. With
 `--json` an error prints `{"error": {"code", "message"}}`, and `reason`
@@ -233,6 +235,30 @@ sign-ins v0.4.0 holds. v0.3.0 renamed the account from
 Keychain prompt was denied) the patient stays listed so `auth logout` can be
 run again, or `security delete-generic-password -s piekstra.athena -a
 <practice profile>/<patient>` removes it by hand.
+
+### Upgrading to v0.9.0
+
+Upgrading needs nothing for sign-ins. Scripts change where they relied on one
+of these:
+
+- `auth-reset/v1` counts what went as `entries_removed`, with
+  `ended_at_provider: false` and a `remedy` naming who signs in again.
+  `sign_ins_removed`, the same count, is still there and deprecated: it goes at
+  the next minor version.
+- A command that nobody watches no longer waits for ever for the keychain:
+  without a terminal it ends after 60 seconds with exit 3 (`key_not_read`).
+  `ATHENA_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none.
+- A missing, unknown or malformed `--profile` has a reason in the JSON error:
+  `profile_required`, `profile_unknown`, `profile_invalid`. Exit 2, as before.
+- `records export --ndjson` that fails before its stream begins ends stderr with
+  its error document, with `--json` too. A usage error or a missing `--profile`
+  of `records export --ndjson --json` printed its document on stdout; stdout now
+  stays empty.
+
+Going back: the first `profiles add`, `rename` or `migrate` of this release keeps
+the config as it was, in `config.json.before-storage-names`. To return to
+v0.8.0, install it and put that file in the place of `config.json`. Profiles
+added since are not in it.
 
 ### Upgrading to v0.8.0
 

@@ -215,14 +215,6 @@ fn usage_errors_are_exit_2_with_a_json_error() {
         vec!["--json", "records", "export", "--patient", "x"],
         vec![
             "--json",
-            "records",
-            "export",
-            "--ndjson",
-            "--since",
-            "01/02/2026",
-        ],
-        vec![
-            "--json",
             "documents",
             "download",
             "Patient/x",
@@ -1060,26 +1052,68 @@ fn auth_reset_needs_force_without_a_terminal() {
 }
 
 /// An export that fails before its stream begins ends stderr with its `--json`
-/// error document, for medrec to read its reason; stdout stays empty.
+/// error document, for medrec to read its reason, with `--json` or without:
+/// stdout is the stream's alone, and stays empty.
 #[test]
 fn an_export_that_fails_before_its_header_ends_stderr_with_its_error_document() {
     let home = profiled();
-    let out = athena_as(&home)
-        .args([
-            "records",
-            "export",
-            "--org",
-            "clinic",
-            "--patient",
-            "a-1",
-            "--ndjson",
-        ])
-        .output()
-        .unwrap();
-    assert!(out.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let v: Value =
-        serde_json::from_str(stderr.lines().last().unwrap()).unwrap_or_else(|_| panic!("{stderr}"));
-    assert_eq!(v["error"]["code"], "not_found", "{v}");
-    assert_ne!(out.status.code(), Some(0));
+    let export = [
+        "records",
+        "export",
+        "--org",
+        "clinic",
+        "--patient",
+        "a-1",
+        "--ndjson",
+    ];
+    for json in [false, true] {
+        let mut cmd = athena_as(&home);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.args(export).output().unwrap();
+        assert!(out.stdout.is_empty(), "--json {json}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let v: Value = serde_json::from_str(stderr.lines().last().unwrap())
+            .unwrap_or_else(|_| panic!("{stderr}"));
+        assert_eq!(v["error"]["code"], "not_found", "--json {json}: {v}");
+        assert_eq!(out.status.code(), Some(4), "--json {json}");
+    }
+}
+
+/// One that fails before the command runs (no `--profile`) or on a usage error
+/// of its own (`--since`): the same, stdout empty and the document on stderr.
+#[test]
+fn an_export_refused_before_it_runs_ends_stderr_with_its_error_document() {
+    let home = profiled();
+    let export = [
+        "records",
+        "export",
+        "--org",
+        "clinic",
+        "--patient",
+        "a-1",
+        "--ndjson",
+    ];
+    for json in [false, true] {
+        let flag: &[&str] = if json { &["--json"] } else { &[] };
+        let no_profile = athena(&home).args(flag).args(export).output().unwrap();
+        let bad_since = athena_as(&home)
+            .args(flag)
+            .args(export)
+            .args(["--since", "01/02/2026"])
+            .output()
+            .unwrap();
+        for (out, field, want) in [
+            (no_profile, "reason", "profile_required"),
+            (bad_since, "code", "usage"),
+        ] {
+            assert!(out.stdout.is_empty(), "--json {json}, {want}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let v: Value = serde_json::from_str(stderr.lines().last().unwrap())
+                .unwrap_or_else(|_| panic!("{stderr}"));
+            assert_eq!(v["error"][field], want, "--json {json}: {v}");
+            assert_eq!(out.status.code(), Some(2), "--json {json}, {want}");
+        }
+    }
 }

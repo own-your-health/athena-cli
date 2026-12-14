@@ -26,7 +26,9 @@ On cli-common v0.57.0 and medical-common v0.6.21 (from v0.56.0 and v0.6.19).
   added since are not in it.
 - New: `records export --ndjson` that fails before its stream begins ends stderr
   with its `--json` error document, so medrec reads its reason. stdout stays the
-  stream, or empty.
+  stream, or empty, with `--json` too. **Changed**: a usage error or a missing
+  `--profile` of `records export --ndjson --json` printed its document on stdout;
+  it is on stderr's last line now, as every other failure of the stream was.
 - `auth key` returns its exit code to `main`; what it prints and exits with are as
   before.
 
