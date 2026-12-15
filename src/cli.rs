@@ -122,7 +122,8 @@ pub enum Command {
 #[derive(Subcommand, Debug)]
 pub enum BillingCmd {
     /// Open quick pay in your browser with the statement's code filled in, then
-    /// read the page once you have saved it as a PDF (billing-page/v1).
+    /// read the page once you have saved it as a PDF (billing-page/v1, or
+    /// billing-plan-page/v1 for a payment plan's page).
     ///
     /// You press Continue and save the page; athena clicks and reads nothing
     /// there. The code comes from a prompt, or from stdin.
@@ -169,7 +170,9 @@ pub struct BillingExportCmd {
     pub include_page: bool,
     /// The page that confirmed a payment plan for these bills, saved the same
     /// way. The plan is exported beside them: it is no payment, and the bills
-    /// stay open.
+    /// stay open. Refused when the page does not say the plan is confirmed, is
+    /// from another practice or does not match the amount due, and when the
+    /// bill page has several patients.
     #[arg(long, value_name = "FILE")]
     pub plan: Option<PathBuf>,
 }

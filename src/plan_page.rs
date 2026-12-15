@@ -32,8 +32,8 @@ pub struct PlanPage {
     /// Each month's payment. The last may differ, and the page does not say.
     pub payment_amount: Cents,
     pub payment_count: u32,
-    pub first_date: String,
-    pub last_date: String,
+    pub first_date: Day,
+    pub last_date: Day,
     /// When it is charged, in the page's words.
     pub charged: String,
     /// The confirmed plan's card.
@@ -71,6 +71,11 @@ fn nth(word: &str) -> bool {
         .find_map(|end| word.strip_suffix(end))
         .and_then(|n| n.parse::<u32>().ok())
         .is_some_and(|n| (1..=31).contains(&n))
+}
+
+/// `Feb 3, 2026`.
+fn day(raw: &str) -> Option<Day> {
+    Day::new(&visit_day(raw)?)
 }
 
 /// The plan on a page's lines, or `None` when the page is not one of the two.
@@ -116,7 +121,7 @@ fn read(
     }
     let dated = |label: &'static str| {
         once(lines, label, |l| {
-            visit_day(l.strip_prefix(label)?.strip_prefix(": ")?)
+            day(l.strip_prefix(label)?.strip_prefix(": ")?)
         })
     };
     let last_date = dated("Payoff Date")?;
@@ -138,8 +143,8 @@ fn read(
     } else {
         let (first, charged) = once(lines, "… of each month, starting …", |l| {
             let (charged, first) = l.split_once(", starting ")?;
-            let day = charged.strip_suffix(" of each month")?;
-            Some((nth(day).then(|| visit_day(first))??, charged.to_string()))
+            let nth_day = charged.strip_suffix(" of each month")?;
+            Some((nth(nth_day).then(|| day(first))??, charged.to_string()))
         })?;
         (first, charged, None)
     };
@@ -208,8 +213,8 @@ impl PlanPage {
             "original_balance": self.original_balance.number(),
             "payment_amount": self.payment_amount.number(),
             "payment_count": self.payment_count,
-            "first_date": self.first_date,
-            "last_date": self.last_date,
+            "first_date": self.first_date.as_str(),
+            "last_date": self.last_date.as_str(),
             "charged": self.charged,
             "card_last4": self.card_last4,
         })
@@ -230,8 +235,8 @@ impl PlanPage {
         for (label, value) in [
             ("Original balance", money(self.original_balance)),
             ("Monthly payments", payments),
-            ("First payment", self.first_date.clone()),
-            ("Last payment", self.last_date.clone()),
+            ("First payment", self.first_date.as_str().to_string()),
+            ("Last payment", self.last_date.as_str().to_string()),
             ("Charged", self.charged.clone()),
             (
                 "Card ending in",
@@ -269,7 +274,8 @@ impl PlanPage {
         if bill.patients().len() > 1 {
             return usage(
                 "the bill page has several patients, and the plan's page does not say whose it is",
-                "export without --plan",
+                "export without --plan; --patient cannot narrow it, since the plan's page names no \
+                 patient",
             );
         }
         // Once the plan is running, the amount due can be another one.
@@ -285,15 +291,21 @@ impl PlanPage {
     /// The plan in medical-common's terms (DESIGN §1.10). The page names no
     /// bill, so it is on the account.
     pub fn mapped(&self, patient: &str, account: &str) -> Plan {
-        let day = |raw: &str| Day::new(raw).expect("a date the page was read with");
-        let (start, total) = (day(&self.first_date), self.original_balance.number());
+        let total = self.original_balance.number();
         let count = self.payment_count;
-        let id = PlanId::from_facts(patient, account, &start, Some(count), Some(&total));
+        let id = PlanId::from_facts(
+            patient,
+            account,
+            &self.first_date,
+            Some(count),
+            Some(&total),
+        );
         // The page says each is to be paid, as of the day it was printed.
-        let to_come = |date: &str| {
+        let to_come = |date: &Day| {
             let mut i = Installment::default();
-            i.date = Some(day(date));
-            i.state = (date > self.printed.as_str()).then_some(InstallmentState::Scheduled);
+            i.date = Some(date.clone());
+            i.state =
+                (date.as_str() > self.printed.as_str()).then_some(InstallmentState::Scheduled);
             i
         };
         let mut first = to_come(&self.first_date);
@@ -311,8 +323,8 @@ impl PlanPage {
         ));
         plan.bills = vec![format!("Account/{account}")];
         plan.installments = ends(first, to_come(&self.last_date), count.into());
-        plan.first_date = Some(start);
-        plan.last_date = Some(day(&self.last_date));
+        plan.first_date = Some(self.first_date.clone());
+        plan.last_date = Some(self.last_date.clone());
         plan.frequency = Some(Frequency::Monthly);
         plan.frequency_text = Some(self.charged.clone());
         plan.automatic = true;

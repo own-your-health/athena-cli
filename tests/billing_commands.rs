@@ -83,7 +83,11 @@ fn run_with(home: &Path, tool: &Path, args: &[&str]) -> Run {
         err: String::from_utf8(out.stderr).unwrap(),
     };
     for shown in [&run.out, &run.err] {
-        assert!(!shown.contains(CODE), "{args:?} shows the statement's code");
+        // Of the pages in the fixtures: the code, where the receipts go, the
+        // card's kind and the agreement's text.
+        for private in [CODE, "example.com", "Examplecard", "I agree"] {
+            assert!(!shown.contains(private), "{args:?} shows {private}");
+        }
     }
     run
 }
@@ -160,16 +164,16 @@ fn the_page_is_exported_only_when_asked_for() {
     assert_eq!(trailer["skipped"][0]["code"], "not_shown");
 }
 
-/// A `pdftotext` that prints the confirmed plan for `plan.pdf`, and
+/// A `pdftotext` that prints `plan_text` for `plan.pdf`, and
 /// the bill for any other.
-fn two_pages(home: &Path) -> PathBuf {
+fn two_pages(home: &Path, plan_text: &str) -> PathBuf {
     let (bill, plan, tool) = (
         home.join("bill.txt"),
         home.join("plan.txt"),
         home.join("pdftotext"),
     );
     std::fs::write(&bill, fixture("one-bill.txt")).unwrap();
-    std::fs::write(&plan, fixture("plan-confirmed.txt")).unwrap();
+    std::fs::write(&plan, plan_text).unwrap();
     script(
         &tool,
         &format!(
@@ -184,7 +188,7 @@ fn two_pages(home: &Path) -> PathBuf {
 #[test]
 fn a_plan_is_shown_and_exported_beside_its_bill() {
     let home = home();
-    let tool = two_pages(&home);
+    let tool = two_pages(&home, &fixture("plan-confirmed.txt"));
     let plan = home.join("plan.pdf");
     std::fs::copy(PDF, &plan).unwrap();
     let plan = plan.to_str().unwrap();
@@ -218,6 +222,29 @@ fn a_plan_is_shown_and_exported_beside_its_bill() {
     ] {
         let r = export(args);
         assert_eq!((r.exit, r.out.as_str()), (2, ""), "{args:?}: {}", r.err);
+    }
+}
+
+#[test]
+fn a_plan_that_is_not_these_bills_gives_nothing() {
+    let confirmed = fixture("plan-confirmed.txt");
+    for (text, words) in [
+        (fixture("plan-setup.txt"), "was started"),
+        (
+            confirmed.replace("Example Family Practice", "Another Example Practice"),
+            "two practices",
+        ),
+        (confirmed.replace("$40.00", "$39.90"), "amount due"),
+    ] {
+        let home = home();
+        let tool = two_pages(&home, &text);
+        let plan = home.join("plan.pdf");
+        std::fs::copy(PDF, &plan).unwrap();
+        let plan = plan.to_str().unwrap();
+        let args = ["billing", "export", PDF, "--ndjson", "--plan", plan];
+        let r = run_with(&home, &tool, &args);
+        assert_eq!((r.exit, r.out.as_str()), (2, ""), "{}", r.err);
+        assert!(r.err.contains(words), "{words}: {}", r.err);
     }
 }
 

@@ -679,7 +679,8 @@ by default). `--downloads` names another folder than `~/Downloads`. It considers
 a PDF only when the file was created after the command started, was not there
 before, and has not changed between two looks; a link is passed over. The first
 one that reads as quick pay's page is shown as `billing show` shows it, with its
-path, an optional field `file` of `billing-page/v1` that `billing show` leaves out.
+path. `--json` prints `billing-page/v1`, or `billing-plan-page/v1` for a payment
+plan's page, each with an optional field `file` that `billing show` leaves out.
 Another document is passed over, and no message has its name or its text, only
 how many there were. No file is moved, changed or deleted, so the PDF stays, code
 included: the command says so. A quick pay page that cannot be read is reported,
@@ -738,7 +739,8 @@ due is not lowered by it, and a bill on a plan is `open`.
 `billing export <BILL PAGE> --plan <PLAN PAGE> --ndjson` writes the confirmed plan
 beside the bills as one `Contract` (medical-common DESIGN §1.10). It is exit 2
 when the plan is not confirmed, the two pages are from two practices, the bill
-page has several patients, or the plan's original balance is not the amount due
+page has several patients (`--patient` does not help: the plan's page names
+none), or the plan's original balance is not the amount due
 on a bill page printed no later than the plan's.
 
 - The plan is on the patient's `Account`, since its page names no bill.
