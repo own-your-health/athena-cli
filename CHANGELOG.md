@@ -2,6 +2,22 @@
 
 Releases before v0.7.1 are described on the repository's releases page.
 
+## v0.11.0
+
+On medical-common v0.6.22 (from v0.6.21).
+
+- New: **`athena billing show <FILE>`** also reads the page that confirms a quick
+  pay payment plan and the page that sets one up (`billing-plan-page/v1`): the
+  balance, the monthly payment and how many, the first and last dates, when it is
+  charged, and the card's last four digits. `billing open` accepts them too.
+- New: **`athena billing export <FILE> --plan <FILE>`** writes a confirmed plan
+  beside its bills, as one `Contract`. It is no payment, and the bills stay open.
+  medrec up to v0.12.0 imports the stream and does not show the plan.
+- `billing export` without `--plan` has one more skip, for `Contract`, coded
+  `not_shown`: the bill page does not say whether there is a plan.
+- What a page leaves unsaid is left out, such as the last payment's amount. A bill
+  page that shows a plan is still refused.
+
 ## v0.10.0
 
 - New: **`athena billing open`** opens athenahealth's quick pay page in your

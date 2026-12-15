@@ -786,8 +786,8 @@ impl Page {
         let left_out = if plan.is_some() {
             Some((
                 "DocumentReference",
-                "the payment plan's saved page is left out: its address opens the statement with \
-                 no sign-in",
+                "the payment plan's saved page is left out: its address may open the statement \
+                 with no sign-in",
                 "holds_code",
             ))
         } else if self.plans.is_empty() {

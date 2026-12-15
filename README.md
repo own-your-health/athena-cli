@@ -212,8 +212,19 @@ no sign-in, so keep the file private. `athena` never prints the code, and leaves
 the page out of the export unless you pass `--include-page`.
 
 A page `athena` cannot read in full is an error (exit 1), never a guess: a
-missing label, amounts that do not add up, nothing due, or a payment plan, whose
-printed form is not known yet. Details: [docs/api.md](docs/api.md#quick-pays-page).
+missing label, amounts that do not add up, nothing due, or a bill page that shows a
+payment plan, whose printed form is not known yet.
+
+A payment plan has its own page, the one that says it is confirmed. Save it the
+same way:
+
+```sh
+athena billing show plan.pdf
+athena billing export page.pdf --plan plan.pdf --ndjson > bills.ndjson
+```
+
+The plan is exported beside the bills, which stay open: a payment to come is not a
+payment made. Details: [docs/api.md](docs/api.md#quick-pays-page).
 
 ## Profiles
 
