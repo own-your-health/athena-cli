@@ -641,7 +641,8 @@ PDF's text.
 
 - `billing open` takes the code from a prompt or stdin, opens the page with the
   code filled in in the default browser, and waits for the PDF (below).
-- `billing show <FILE>` and `billing export <FILE>` read a PDF saved earlier.
+- `billing show <FILE>` and `billing export <FILE>` read a PDF saved earlier. A
+  payment plan has pages of its own ([below](#payment-plans)).
 
 The PDF is Chrome's: Print, Save as PDF, with "Headers and footers" on. The
 practice's name and the day come from the header Chrome prints, so another
@@ -678,13 +679,14 @@ by default). `--downloads` names another folder than `~/Downloads`. It considers
 a PDF only when the file was created after the command started, was not there
 before, and has not changed between two looks; a link is passed over. The first
 one that reads as quick pay's page is shown as `billing show` shows it, with its
-path, an optional field `file` of `billing-page/v1` that `billing show` leaves out.
+path. `--json` prints `billing-page/v1`, or `billing-plan-page/v1` for a payment
+plan's page, each with an optional field `file` that `billing show` leaves out.
 Another document is passed over, and no message has its name or its text, only
 how many there were. No file is moved, changed or deleted, so the PDF stays, code
 included: the command says so. A quick pay page that cannot be read is reported,
-and the wait goes on, so it can be saved again under a new name. One with a
-payment plan or nothing due ends the command, since saving it again changes
-nothing. Note that saving over an older file may keep that file's creation date, and
+and the wait goes on, so it can be saved again under a new name. A payment plan's
+own page ends the wait as a bill's does. A bill page that shows a plan, or nothing
+due, ends the command with an error, since saving it again changes nothing. Note that saving over an older file may keep that file's creation date, and
 then it is not seen.
 
 ### What is read
@@ -707,7 +709,58 @@ bill is not known yet, so athena never says "paid".
 
 ### Payment plans
 
-Quick pay's own data has a plan's terms, in `getBillSummary.paymentPlans`:
+Quick pay shows a plan on pages of its own, under the same "Make a Payment"
+header. `billing show` reads two of them, as `billing-plan-page/v1`:
+
+| On the page | In `billing-plan-page/v1` |
+|---|---|
+| "Your Payment Plan Details": the page that says the plan is confirmed | `state` `confirmed` |
+| "Let's set up a payment plan for your balance.": the page before it | `state` `not_started`: it does not say the plan was started |
+| "Original balance: $…" | `original_balance` |
+| "$…/month for N months" | `payment_amount`, `payment_count` |
+| "First Payment: `<date>`", or "Nth of each month, starting `<date>`" while it is set up | `first_date` |
+| "Payoff Date: `<date>`" | `last_date` |
+| "Charged on the Nth day of each month", "Nth of each month" | `charged`, in the page's words |
+| "ending in NNNN", on the confirmed page | `card_last4`, null for a plan being set up |
+
+They are read or refused (exit 1) like the bill's page. Another amount on them, a
+frequency other than monthly, or payments that cannot come to the balance is a
+refusal. Neither page gives the last payment's amount, which can differ from the
+others, so athena says it is not given. Neither names the patient or the bills.
+The address, the receipts' email address and the agreement's text are not kept.
+
+How the bill's own page prints a plan is still not known, so a bill page that
+shows one is refused. The page of a plan that is under way has not been seen
+either.
+
+**A scheduled payment has not happened.** It is never counted as paid, the amount
+due is not lowered by it, and a bill on a plan is `open`.
+
+`billing export <BILL PAGE> --plan <PLAN PAGE> --ndjson` writes the confirmed plan
+beside the bills as one `Contract` (medical-common DESIGN §1.10). It is exit 2
+when the plan is not confirmed, the two pages are from two practices, the bill
+page has several patients (`--patient` does not help: the plan's page names
+none), or the plan's original balance is not the amount due
+on a bill page printed no later than the plan's.
+
+- The plan is on the patient's `Account`, since its page names no bill.
+- Its id is a digest of the patient, the account, the first date, the number of
+  payments and the original balance. Saving the page again gives the same one.
+- Its installments are the first and the last, the two the page dates. The last
+  has no amount. Each is `scheduled` while its date is after the day the page was
+  printed; after that the page does not say whether it was paid, and the state is
+  left out.
+- It is in no balance and is no `PaymentReconciliation`.
+- The plan's page is left out, with a skip coded `holds_code`. `--include-page`
+  is for the bill's page only.
+- Without `--plan` the stream has a skip for `Contract` coded `not_shown`: the
+  bill page does not say whether there is a plan, so a store must not take one it
+  holds as gone.
+
+medrec up to v0.12.0 imports a stream with a `Contract` and shows nothing of the
+plan. A later release will show it.
+
+Quick pay's own data also has a plan's terms, in `getBillSummary.paymentPlans`:
 
 | Field | What it is |
 |---|---|
@@ -717,22 +770,13 @@ Quick pay's own data has a plan's terms, in `getBillSummary.paymentPlans`:
 | `numberOfInstallments`, `numberOfInstallmentsPaid`, `numberOfInstallmentsDue` | counts |
 | `firstInstallmentDate`, `payOffDate` | the first payment's date and the pay-off date |
 | `originalBalance`, `remainingBalance`, `amountDue` | the balance, and what the plan asks for now |
-| `card` | set when a card is charged for each payment: autopay |
+| `card` | set when a card is charged for each payment: autopay. Only its last four digits are read |
 | `claims` | the bills on the plan |
 
-It lists no payment of the plan, so in `payment_plans[].payments` only the first
-and the last have a date, and the last has an amount only when
-`finalInstallmentAmount` gives it: it can differ from the others by rounding. A
-payment is `paid`, `due` or `scheduled` from the counts alone.
-
-**A scheduled payment has not happened.** It is never counted as paid, the amount
-due is not lowered by it, and a bill on a plan is `open`. `billing export` leaves
-a plan out, with a skip coded `unmapped`: the records stream has no form for one.
-
 **Unverified**: the field names and statuses are those quick pay's app asks for,
-and no answer with a plan has been seen. How a plan is printed is not known
-either, so a saved page that shows one is refused, and `payment_plans` is empty
-for every page that reads.
+and no answer with a plan has been seen. No command reads that data: athena takes
+nothing from the browser, so `payment_plans` in `billing-page/v1` is empty for
+every page that reads.
 
 ### The export
 

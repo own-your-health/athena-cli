@@ -3,16 +3,26 @@ use pk_med_records::stream::RecordsReader;
 
 const ONE: &str = include_str!("../tests/fixtures/billing/one-bill.txt");
 const PLAN: &str = include_str!("../tests/fixtures/billing/payment-plan.json");
+const CONFIRMED: &str = include_str!("../tests/fixtures/billing/plan-confirmed.txt");
 const THREE: &str = include_str!("../tests/fixtures/billing/three-bills.txt");
 
 fn stream(page: &Page, patient: &str, file: Option<&[u8]>) -> (Vec<Value>, Value, String) {
+    stream_with(page, patient, file, None)
+}
+
+fn stream_with(
+    page: &Page,
+    patient: &str,
+    file: Option<&[u8]>,
+    plan: Option<&PlanPage>,
+) -> (Vec<Value>, Value, String) {
     let header = page.header(patient, "2026-02-01T00:00:00Z".into());
     let mut out = Vec::new();
     let (_, error) = crate::export::write_stream(
         &mut out,
         &header,
         || "2026-02-01T00:00:01Z".into(),
-        |w| page.export(w, patient, file),
+        |w| page.export(w, patient, file, plan),
     )
     .unwrap();
     assert!(error.is_none());
@@ -123,7 +133,8 @@ fn the_statements_code_goes_nowhere() {
         ] {
             assert!(!shown.contains("EXAMPLECODE"), "{shown}");
         }
-        assert_eq!(trailer["skipped"][0]["code"], "holds_code");
+        let page_left_out = ("DocumentReference", "holds_code");
+        assert_eq!(skips(&trailer), [("Contract", "not_shown"), page_left_out]);
         // Nor is it in an id: another code gives the same ones.
         let other = parse(&text.replace("EXAMPLECODE", "ANOTHERCODE")).unwrap();
         assert_eq!(other.json(), page.json());
@@ -203,7 +214,7 @@ fn the_summary_is_the_bills_when_there_is_one() {
     assert_eq!(DocType::of(&document["type"]), Some(DocType::Bill));
     assert_eq!(document["context"]["related"].as_array().unwrap().len(), 2);
     assert_eq!(of(&lines, "Binary")[0]["id"], document["id"]);
-    assert_eq!(trailer["skipped"].as_array().unwrap().len(), 0);
+    assert_eq!(skips(&trailer), [("Contract", "not_shown")]);
 }
 
 #[test]
@@ -282,15 +293,61 @@ fn a_plan_changes_nothing_that_is_owed() {
     assert_eq!(v["payment_plans"][0]["payments"][4]["state"], "scheduled");
     assert!(page.text().contains("open with a payment plan"));
 
-    // The stream says a plan was left out, and is otherwise the same: no
-    // payment, and the whole amount still owed.
+    // The stream has the plan, and is otherwise the same: no payment, and the
+    // whole amount still owed.
     let (id, _) = page.select(None).unwrap();
     let (lines, trailer, _) = stream(&page, &id, None);
     let (expected, _, _) = stream(&without, &id, None);
-    assert_eq!(lines, expected);
+    assert_eq!(without_plans(&lines), expected);
     assert!(of(&lines, "PaymentReconciliation").is_empty());
     assert_eq!(trailer["complete"], true);
-    assert_eq!(trailer["skipped"][0]["code"], "unmapped");
+    let contract = of(&lines, "Contract")[0];
+    let plan = pk_med_records::bill::plan::Plan::read(contract).unwrap();
+    assert_eq!(plan.site_status.as_deref(), Some("PAYMENT_SCHEDULED"));
+    assert_eq!(plan.installments.len(), 2);
+    assert_eq!(skips(&trailer), [("DocumentReference", "holds_code")]);
+}
+
+fn without_plans(lines: &[Value]) -> Vec<Value> {
+    let mut lines = lines.to_vec();
+    lines.retain(|v| v["resourceType"] != "Contract");
+    lines
+}
+
+/// Each skip's type and code.
+fn skips(trailer: &Value) -> Vec<(&str, &str)> {
+    let skipped = trailer["skipped"].as_array().unwrap();
+    skipped
+        .iter()
+        .map(|s| {
+            (
+                s["resource_type"].as_str().unwrap(),
+                s["code"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_plans_page_adds_the_plan_and_nothing_else() {
+    let page = parse(ONE).unwrap();
+    let plan = Document::parse(CONFIRMED).unwrap().plan().unwrap();
+    let (id, _) = page.select(None).unwrap();
+    let (lines, trailer, text) = stream_with(&page, &id, None, Some(&plan));
+    let (expected, without, _) = stream(&page, &id, None);
+    assert_eq!(without_plans(&lines), expected);
+    let contract = of(&lines, "Contract")[0];
+    assert_eq!(contract["meta"]["source"], META_SOURCE);
+    assert_eq!(
+        contract["subject"][0],
+        of(&lines, "Account")[0]["subject"][0]
+    );
+    assert!(!text.contains("EXAMPLECODE"));
+    assert_eq!(trailer["complete"], true);
+    let page_left_out = ("DocumentReference", "holds_code");
+    assert_eq!(skips(&trailer), [page_left_out, page_left_out]);
+    // Without it, a store is told not to take a plan it holds as gone.
+    assert_eq!(skips(&without), [("Contract", "not_shown"), page_left_out]);
 }
 
 #[test]
@@ -329,7 +386,8 @@ fn a_date_that_may_be_day_first_is_refused() {
 #[test]
 fn a_saved_file_is_judged() {
     let kind = |text: &str| match judge(text) {
-        Saved::Bill(_) => "bill",
+        Saved::Page(Document::Bill(_)) => "bill",
+        Saved::Page(Document::Plan(_)) => "plan",
         Saved::Other => "other",
         Saved::NoText => "no text",
         Saved::Refused { again: true, .. } => "again",
@@ -349,6 +407,7 @@ fn a_saved_file_is_judged() {
         (&ONE.replace("$1,200.00", "$1,201.00"), "again"),
         (&paid, "final"),
         (&plan, "final"),
+        (CONFIRMED, "plan"),
     ] {
         assert_eq!(kind(text), want, "{text}");
     }

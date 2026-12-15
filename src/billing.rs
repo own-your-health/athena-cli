@@ -23,6 +23,7 @@ use serde_json::{json, Map, Number, Value};
 use sha2::{Digest, Sha256};
 
 use crate::payment_plan::Plan;
+use crate::plan_page::PlanPage;
 use crate::stream::{self, Header, Skip, Writer};
 
 /// `billing show --json`.
@@ -160,7 +161,8 @@ pub struct Page {
     /// What the page asks for, whatever a plan schedules.
     pub due: Cents,
     pub bills: Vec<Bill>,
-    /// None from a saved page: one that shows a plan is refused by [`parse`].
+    /// None from a saved page: a bill page that shows one is refused by
+    /// [`parse`], and a plan has pages of its own ([`PlanPage`]).
     pub plans: Vec<Plan>,
 }
 
@@ -169,7 +171,7 @@ pub struct Page {
 pub const OPEN: &str = "open";
 
 /// The two refusals that saving the page again does not change.
-const SHOWS_A_PLAN: &str = "it shows a payment plan, and how quick pay prints one is not known yet";
+const SHOWS_A_PLAN: &str = "it shows a payment plan in a form athena does not know";
 const NOTHING_DUE: &str =
     "it shows nothing due, and how quick pay words a paid bill is not known yet";
 
@@ -250,7 +252,7 @@ pub(crate) fn printed_day(raw: &str) -> Option<String> {
 }
 
 /// The page's date, `Jan 31, 2026`.
-fn visit_day(raw: &str) -> Option<String> {
+pub(crate) fn visit_day(raw: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "january",
         "february",
@@ -293,7 +295,7 @@ pub(crate) fn iso(y: u32, m: u32, d: u32) -> Option<String> {
         .then(|| format!("{y:04}-{m:02}-{d:02}"))
 }
 
-fn squeeze(s: &str) -> String {
+pub(crate) fn squeeze(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -338,7 +340,61 @@ fn shows_a_plan(line: &str) -> bool {
         || line == "autopay enabled"
 }
 
-/// Read the page's text (`pdftotext -layout`).
+/// A page quick pay shows, as the owner saved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Document {
+    Bill(Box<Page>),
+    Plan(Box<PlanPage>),
+}
+
+impl Document {
+    /// Read a page's text (`pdftotext -layout`).
+    pub fn parse(text: &str) -> Result<Document, CliError> {
+        let (printed, organization, lines) = body(text)?;
+        match crate::plan_page::parse(&printed, &organization, &lines) {
+            Some(plan) => plan.map(|p| Document::Plan(Box::new(p))),
+            None => parse(text).map(|p| Document::Bill(Box::new(p))),
+        }
+    }
+
+    pub fn json(&self) -> Value {
+        match self {
+            Document::Bill(page) => page.json(),
+            Document::Plan(page) => page.json(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Document::Bill(page) => page.text(),
+            Document::Plan(page) => page.text(),
+        }
+    }
+
+    pub fn bill(self) -> Result<Page, CliError> {
+        match self {
+            Document::Bill(page) => Ok(*page),
+            Document::Plan(_) => Err(CliError::Usage(
+                "this is a payment plan's page, which names no patient and no bill".into(),
+            )
+            .with_remedy(
+                "`athena billing export <BILL PAGE> --plan <PLAN PAGE> --ndjson` exports both",
+            )),
+        }
+    }
+
+    pub fn plan(self) -> Result<PlanPage, CliError> {
+        match self {
+            Document::Plan(page) => Ok(*page),
+            Document::Bill(_) => Err(CliError::Usage(
+                "the file given with --plan is a bill's page, not a payment plan's".into(),
+            )
+            .with_remedy("save the page that says your payment plan is confirmed")),
+        }
+    }
+}
+
+/// Read the bill page's text (`pdftotext -layout`).
 pub fn parse(text: &str) -> Result<Page, CliError> {
     let (printed, organization, lines) = body(text)?;
     if lines.iter().any(|l| shows_a_plan(l)) {
@@ -524,10 +580,14 @@ fn digest(parts: &[&str]) -> String {
         .collect()
 }
 
+/// The practice's id: quick pay shows no number for it, so its name's.
+pub(crate) fn organization_id(name: &str) -> String {
+    format!("quickpay-{}", digest(&[&name.to_lowercase()]))
+}
+
 impl Page {
-    /// The practice's id: quick pay shows no number for it, so its name's.
     pub fn organization_id(&self) -> String {
-        format!("quickpay-{}", digest(&[&self.organization.to_lowercase()]))
+        organization_id(&self.organization)
     }
 
     /// The patient's id at this practice, from the names the page shows: it
@@ -712,22 +772,41 @@ impl Page {
     }
 
     /// One patient's bills as FHIR (medical-common DESIGN.md §1.10). `file`
-    /// is the saved page, when the owner asked for it.
+    /// is the saved page, when the owner asked for it, and `plan` the page of
+    /// a plan made for these bills.
     pub fn export<W: Write>(
         &self,
         w: &mut Writer<W>,
         patient: &str,
         file: Option<&[u8]>,
+        plan: Option<&PlanPage>,
     ) -> Result<(), CliError> {
-        if !self.plans.is_empty() {
+        // Said before anything is written: the bill page does not show whether
+        // there is a plan, so a store must not take one it holds as gone.
+        let left_out = if plan.is_some() {
+            Some((
+                "DocumentReference",
+                "the payment plan's saved page is left out: its address may open the statement \
+                 with no sign-in",
+                "holds_code",
+            ))
+        } else if self.plans.is_empty() {
+            Some((
+                "Contract",
+                "the bill page does not say whether there is a payment plan; --plan exports one \
+                 from its own page",
+                "not_shown",
+            ))
+        } else {
+            None
+        };
+        if let Some((resource_type, reason, code)) = left_out {
             w.skip(Skip {
-                resource_type: None,
+                resource_type: Some(resource_type.into()),
                 id: None,
                 search: None,
-                reason: "a payment plan is left out: the records stream has no form for one, and \
-                         a scheduled payment is not a payment"
-                    .into(),
-                code: "unmapped".into(),
+                reason: reason.into(),
+                code: code.into(),
             });
         }
         let mut write = |v: Value| w.resource(&RawResource::from_value(&v)?).map(|_| ());
@@ -776,6 +855,18 @@ impl Page {
             }
             related.push(json!({ "reference": format!("Invoice/{id}") }));
             write(self.invoice(&id, b, &meta, &subject, &issuer, &account))?;
+        }
+        // In no balance and no payment total: what is owed is the Invoices'.
+        let provider = format!("Organization/{organization}");
+        let plans = self
+            .plans
+            .iter()
+            .map(|p| p.mapped(patient, &account, &provider))
+            .chain(plan.map(|p| p.mapped(patient, &account)));
+        for p in plans {
+            let mut contract = p.contract();
+            contract["meta"] = meta.clone();
+            write(contract)?;
         }
         let Some(file) = file else {
             w.skip(Skip {
@@ -894,7 +985,7 @@ impl Page {
 }
 
 /// The saved page: its bytes, and what it says.
-pub fn read(path: &Path) -> Result<(Vec<u8>, Page), CliError> {
+pub fn read(path: &Path) -> Result<(Vec<u8>, Document), CliError> {
     let shown = path.display();
     let file = std::fs::File::open(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => CliError::NotFound(format!("there is no file {shown}")),
@@ -914,13 +1005,13 @@ pub fn read(path: &Path) -> Result<(Vec<u8>, Page), CliError> {
             "{shown} is not a PDF of 32 MiB or less"
         )));
     }
-    let page = parse(&pdf_text(path, PDFTOTEXT_TIMEOUT)?)?;
+    let page = Document::parse(&pdf_text(path, PDFTOTEXT_TIMEOUT)?)?;
     Ok((bytes, page))
 }
 
 /// What a file that may be the saved page turned out to be.
 pub enum Saved {
-    Bill(Box<Page>),
+    Page(Document),
     /// Another document.
     Other,
     /// `pdftotext` gave no text: not a whole PDF yet, or never one.
@@ -960,8 +1051,8 @@ fn judge(text: &str) -> Saved {
             Saved::Other
         };
     }
-    match parse(text) {
-        Ok(page) => Saved::Bill(Box::new(page)),
+    match Document::parse(text) {
+        Ok(page) => Saved::Page(page),
         Err(error) => {
             let said = error.to_string();
             let again = !(said.contains(SHOWS_A_PLAN) || said.contains(NOTHING_DUE));

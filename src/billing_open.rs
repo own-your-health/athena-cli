@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 use pk_cli_core::CliError;
 use pk_cli_secrets::Secret;
 
-use crate::billing::{self, Page, Saved};
+use crate::billing::{self, Document, Saved};
 
 /// The page, without its query.
 pub const PAGE: &str = "https://payment.patient.athenahealth.com/statement/";
@@ -256,7 +256,7 @@ impl Downloads {
         &self,
         timeout: Duration,
         say: &mut dyn FnMut(&str),
-    ) -> Result<(PathBuf, Page), CliError> {
+    ) -> Result<(PathBuf, Document), CliError> {
         let deadline = Instant::now() + timeout;
         let mut last: HashMap<PathBuf, Seen> = HashMap::new();
         let mut read: HashMap<PathBuf, Seen> = HashMap::new();
@@ -280,7 +280,7 @@ impl Downloads {
                 let left = deadline.saturating_duration_since(Instant::now());
                 no_text.remove(&path);
                 match billing::recognize(&path, left.max(Duration::from_secs(5))) {
-                    Saved::Bill(page) => return Ok((path, *page)),
+                    Saved::Page(page) => return Ok((path, page)),
                     Saved::Other => {}
                     Saved::NoText => {
                         no_text.insert(path);
@@ -340,7 +340,7 @@ pub fn run(
     downloads: &Downloads,
     timeout: Duration,
     say: &mut dyn FnMut(&str),
-) -> Result<(PathBuf, Page), CliError> {
+) -> Result<(PathBuf, Document), CliError> {
     let redirect = Redirect::create()?;
     // Ctrl-C ends the process without dropping anything, so it has its own
     // way to delete the file, in place before the code is written to it.

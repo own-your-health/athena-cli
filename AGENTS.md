@@ -27,12 +27,13 @@ from [cli-common](https://github.com/piekstra/cli-common).
 | `src/documents.rs` | `documents/v1` over DocumentReference and DiagnosticReport, `Binary` fetch and file-type check |
 | `src/billing.rs` | `athena billing`: quick pay's page as the owner saved it, read through `pdftotext` or refused; `billing-page/v1`; the Account and Invoices of medical-common DESIGN §1.10. The statement's code in the page's address is a credential: no field, id, error or log has it |
 | `src/billing_open.rs` | `athena billing open`: quick pay in the owner's default browser, by a local redirect file so the code is in no argument, then the wait for the PDF they save. Opening a local file in the browser and deleting it on Ctrl-C are candidates for cli-common; `ctrlc` takes one handler a process, so no command may combine this with a `pk-cli-browser` window |
-| `src/payment_plan.rs` | a payment plan on a quick pay bill, from the page's own data. A scheduled payment is never a payment made. No command reaches it yet: no saved page that shows a plan is read |
+| `src/payment_plan.rs` | a payment plan from quick pay's own data, and its `Contract`. A scheduled payment is never a payment made. No command reaches it yet: athena reads nothing from the browser |
+| `src/plan_page.rs` | a payment plan's own page as the owner saved it, confirmed or being set up, read or refused; `billing-plan-page/v1`; the `Contract` `billing export --plan` writes (medical-common DESIGN §1.10). What the page does not say, such as the last payment's amount, is left out |
 | `src/http.rs` | the request trait (revocation, the directory), origins |
 | `tests/support/mock.rs` | a mock athenahealth practice on 127.0.0.1 (also `make mock`) |
 | `docs/api.md` | athenahealth's behaviour and traps, quoted; read before changing sign-in or export |
 
-medical-common is pinned at v0.6.19, on the same cli-common tag (v0.56.0).
+medical-common is pinned at v0.6.22, on the same cli-common tag (v0.57.0).
 From `pk-med-smart`: discovery, the scope set, the launch (`begin`, with the
 OpenID nonce) and the code exchange, `SmartSession`, `ProfileSessions` (a
 profile's sessions in the vault) and `migrate_sessions`, `SignInWindow`
