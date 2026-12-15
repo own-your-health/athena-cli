@@ -128,10 +128,11 @@ pub enum BillingCmd {
     /// there. The code comes from a prompt, or from stdin.
     Open(BillingOpenCmd),
     /// What the page says: the amount due, the summary and each open bill
-    /// (billing-page/v1).
+    /// (billing-page/v1), or a payment plan's terms (billing-plan-page/v1).
     Show {
-        /// Quick pay's "Make a Payment" page, printed from Chrome to a PDF
-        /// with headers and footers on.
+        /// Quick pay's "Make a Payment" page, or the page that confirms or
+        /// sets up a payment plan, printed from Chrome to a PDF with headers
+        /// and footers on.
         file: PathBuf,
     },
     /// The page's bills as FHIR, in a records-stream/v1 stream on stdout.
@@ -166,6 +167,11 @@ pub struct BillingExportCmd {
     /// code, which opens the bills with no sign-in.
     #[arg(long)]
     pub include_page: bool,
+    /// The page that confirmed a payment plan for these bills, saved the same
+    /// way. The plan is exported beside them: it is no payment, and the bills
+    /// stay open.
+    #[arg(long, value_name = "FILE")]
+    pub plan: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -771,12 +777,21 @@ fn billing_cmd(ctx: &Ctx, cmd: BillingCmd) -> Result<(), CliError> {
         ));
     }
     let (bytes, page) = billing::read(&args.file)?;
+    let page = page.bill()?;
     let (patient, _) = page.select(args.patient.as_deref())?;
+    let plan = match &args.plan {
+        Some(path) => {
+            let plan = billing::read(path)?.1.plan()?;
+            plan.check_against(&page)?;
+            Some(plan)
+        }
+        None => None,
+    };
     let header = page.header(&patient, now_rfc3339());
     let file = args.include_page.then_some(bytes.as_slice());
     let out = BufWriter::new(std::io::stdout().lock());
     let written = export::write_stream(out, &header, now_rfc3339, |w| {
-        page.export(w, &patient, file)
+        page.export(w, &patient, file, plan.as_ref())
     });
     // The header is out, or stdout is gone: the stream has ended either way.
     if let Err(e) = written.and_then(|(_, error)| error.map_or(Ok(()), Err)) {

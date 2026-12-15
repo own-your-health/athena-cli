@@ -1,0 +1,23 @@
+1/31/26, 9:15 AM                                   Make a Payment | Example Family Practice
+
+    Let's set up a payment plan for your balance.
+
+                    Plan Details
+
+         Original Balance: $40.00
+         $3.35 / month for 12 months
+         Payoff Date: January 3, 2027
+
+                    Billing Details
+
+         Charge Day
+         3rd of each month, starting Feb 3, 2026
+
+         Receipts sent to
+         sample@example.com
+
+         I agree to allow Example Family Practice to charge my Examplecard ending in 0000
+
+                                                            Start Payment Plan
+
+https://payment.patient.athenahealth.com/statement/EXAMPLECODE?src=statement    1/1

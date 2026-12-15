@@ -144,7 +144,8 @@ fn export_is_a_records_stream() {
         assert_eq!(count(&lines, kind), 0, "{kind}");
     }
     assert_eq!(trailer["complete"], true);
-    assert_eq!(trailer["skipped"][0]["code"], "holds_code");
+    let code = |i: usize| trailer["skipped"][i]["code"].as_str().unwrap();
+    assert_eq!((code(0), code(1)), ("not_shown", "holds_code"));
 }
 
 #[test]
@@ -155,7 +156,69 @@ fn the_page_is_exported_only_when_asked_for() {
     let (lines, trailer) = r.stream();
     assert_eq!(count(&lines, "DocumentReference"), 1);
     assert_eq!(count(&lines, "Binary"), 1);
-    assert_eq!(trailer["skipped"].as_array().unwrap().len(), 0);
+    assert_eq!(trailer["skipped"].as_array().unwrap().len(), 1);
+    assert_eq!(trailer["skipped"][0]["code"], "not_shown");
+}
+
+/// A `pdftotext` that prints the confirmed plan for `plan.pdf`, and
+/// the bill for any other.
+fn two_pages(home: &Path) -> PathBuf {
+    let (bill, plan, tool) = (
+        home.join("bill.txt"),
+        home.join("plan.txt"),
+        home.join("pdftotext"),
+    );
+    std::fs::write(&bill, fixture("one-bill.txt")).unwrap();
+    std::fs::write(&plan, fixture("plan-confirmed.txt")).unwrap();
+    script(
+        &tool,
+        &format!(
+            "case \"$*\" in */plan.pdf*) cat '{}';; *) cat '{}';; esac",
+            plan.display(),
+            bill.display()
+        ),
+    );
+    tool
+}
+
+#[test]
+fn a_plan_is_shown_and_exported_beside_its_bill() {
+    let home = home();
+    let tool = two_pages(&home);
+    let plan = home.join("plan.pdf");
+    std::fs::copy(PDF, &plan).unwrap();
+    let plan = plan.to_str().unwrap();
+
+    let r = run_with(&home, &tool, &["billing", "show", plan]);
+    assert_eq!(r.exit, 0, "{}", r.err);
+    assert!(r.out.contains("payment plan, confirmed"), "{}", r.out);
+    let r = run_with(&home, &tool, &["billing", "show", plan, "--json"]);
+    assert_eq!(r.json()["schema"], "billing-plan-page/v1");
+
+    let export = |args: &[&str]| {
+        run_with(
+            &home,
+            &tool,
+            &[&["billing", "export", "--ndjson"][..], args].concat(),
+        )
+    };
+    let r = export(&[PDF, "--plan", plan]);
+    assert_eq!(r.exit, 0, "{}", r.err);
+    let (lines, trailer) = r.stream();
+    assert_eq!(count(&lines, "Contract"), 1);
+    assert_eq!(count(&lines, "Invoice"), 1);
+    assert_eq!(count(&lines, "PaymentReconciliation"), 0);
+    assert_eq!(trailer["complete"], true);
+
+    // The two the wrong way round, and the plan alone.
+    for args in [
+        &[plan, "--plan", PDF][..],
+        &[plan][..],
+        &[PDF, "--plan", PDF][..],
+    ] {
+        let r = export(args);
+        assert_eq!((r.exit, r.out.as_str()), (2, ""), "{args:?}: {}", r.err);
+    }
 }
 
 #[test]

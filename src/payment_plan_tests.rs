@@ -35,12 +35,53 @@ fn a_plan_reads_as_the_source_gives_it() {
 }
 
 #[test]
-fn the_card_and_the_payer_go_nowhere() {
+fn the_payer_and_the_rest_of_the_card_go_nowhere() {
     let plan = Plan::from_json(&fixture()).unwrap();
     for shown in [plan.json().to_string(), plan.text(), format!("{plan:?}")] {
-        for private in ["0000", "EXAMPLECARD", "EXAMPLEEXPIRY", "Testpayer"] {
+        for private in ["EXAMPLECARD", "EXAMPLEEXPIRY", "Testpayer"] {
             assert!(!shown.contains(private), "{private}: {shown}");
         }
+    }
+}
+
+#[test]
+fn a_card_is_its_last_four_digits() {
+    let plan = Plan::from_json(&fixture()).unwrap();
+    assert_eq!(plan.json()["card_last4"], "0000");
+    let card = |digits: Value| with("card", json!({ "cardNumberLastFourDigits": digits }));
+    assert_eq!(card(Value::Null).unwrap().card_last4, None);
+    for wrong in [json!("00000000"), json!("x000"), json!(0)] {
+        assert!(card(wrong.clone()).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn a_plan_maps_to_the_shared_one() {
+    let mapped = |status: &str| {
+        let plan = with("billStatus", status.into()).unwrap();
+        plan.mapped("p1", "account-p1", "Organization/o1")
+    };
+    let plan = mapped("PAYMENT_SCHEDULED");
+    assert_eq!(shared::Plan::read(&plan.contract()), Some(plan.clone()));
+    assert_eq!(plan.status, Some(PlanStatus::Executed));
+    assert_eq!(plan.frequency, Some(Frequency::Biweekly));
+    let states: Vec<_> = plan.installments.iter().map(|i| i.state).collect();
+    assert_eq!(
+        states,
+        [
+            Some(InstallmentState::Paid),
+            Some(InstallmentState::Scheduled)
+        ]
+    );
+    // A status changes no id, and one that does not name a state names none.
+    for (status, want) in [
+        ("PAID", Some(PlanStatus::Terminated)),
+        ("PAYMENT_OVERDUE", Some(PlanStatus::Executed)),
+        ("IN_COLLECTIONS", None),
+    ] {
+        let other = mapped(status);
+        assert_eq!((other.status, &other.id), (want, &plan.id), "{status}");
+        assert_eq!(other.site_status.as_deref(), Some(status));
     }
 }
 

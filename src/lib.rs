@@ -22,6 +22,7 @@ pub mod login;
 pub mod logout;
 pub mod oauth;
 pub mod payment_plan;
+pub mod plan_page;
 pub mod practice;
 pub mod registration;
 pub mod session;
