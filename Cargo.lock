@@ -222,12 +222,13 @@ dependencies = [
 
 [[package]]
 name = "athena-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "assert_cmd",
  "base64 0.22.1",
  "clap",
  "clap_complete",
+ "ctrlc",
  "pk-cli-auth",
  "pk-cli-browser",
  "pk-cli-config",

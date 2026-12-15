@@ -124,6 +124,9 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `patients list [--org <ORG>]` | The patients signed in, each with `self` or `proxy` (`patient-list/v1`) |
 | `records export --patient <ID> [--since D] --ndjson` | Every resource the practice serves to the patient, files included, as `records-stream/v1`. For an athenahealth-wide sign-in, the header names the record's practice: a practice profile with its practice id, else the directory when it lists one name ([docs/api.md](docs/api.md#which-practice-a-record-is-at)) |
 | `documents list\|download` | Visit notes, reports and results' forms (`documents/v1`) |
+| `billing open [--downloads <DIR>] [--timeout <SECONDS>]` | Opens athenahealth's quick pay page in your browser with your statement's code filled in, waits for you to save it as a PDF, and shows the bill. The code comes from a prompt or stdin; see [Bills](#bills) |
+| `billing show <FILE>` | The bills on a quick pay page you saved as a PDF (`billing-page/v1`): the amount due, what was billed, adjusted and paid, and each open bill. No sign-in and no network; see [Bills](#bills) |
+| `billing export <FILE> --ndjson [--patient <ID>] [--include-page]` | Those bills as `records-stream/v1`, one patient's at a time. The page itself is left out unless `--include-page` is given |
 | `api GET <path>` | One FHIR read as the signed-in patient |
 | `config path\|show\|set\|unset` | Client ids, redirect ports, the scope version (`v2`, or `v1` for an app registered with SMART V1 scopes only), practice profiles |
 | `info`, `completions`, `self-update` | Family standard. `info` adds `clients`: whether each environment's client id is configured, the id by its last four characters (`client_id_ends_with`, left out for an id under 12 characters) |
@@ -131,7 +134,7 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 Every command takes `--json`. Every command that uses a sign-in (`auth`,
 `patients`, `records`, `documents`, `api`) takes `--profile <NAME>`; there is
 no default, and a missing or unknown profile is exit 2, listing the ones
-configured. The other commands, `auth reset` among them, refuse it.
+configured. The other commands, `auth reset` and `billing` among them, refuse it.
 
 | Exit code | When |
 | --- | --- |
@@ -172,6 +175,45 @@ goes to `records.incomplete.ndjson` (`complete: false`), keeps the last
 complete export, and exits with its error's code. v0.1.0 wrote a new
 `<profile>_<patient>_<time>.ndjson` on each run, and v0.2.0 replaced
 `records.ndjson` even when a run failed.
+
+## Bills
+
+athenahealth's patient-access API has no bills. A practice's are on
+athenahealth's quick pay page, which the code on your statement opens. You save
+the page and `athena` reads the file. It needs Chrome as your default browser, and
+poppler, whose `pdftotext` reads the PDF (`brew install poppler`).
+
+```sh
+athena billing open                  # asks for the statement's code
+```
+
+1. Quick pay opens in your browser with the code filled in. Press **Continue**.
+2. When the bill has loaded, print the page, choose **Save as PDF**, and turn on
+   **Headers and footers** under More settings: the practice's name and the day
+   come from there.
+3. Save it to Downloads under a new name. `athena` sees the file and shows the
+   bill. It clicks nothing and reads nothing in the browser.
+
+Chrome must be in US English: in other languages the date it prints can be read
+two ways, and `athena` refuses it.
+
+macOS may ask once whether your terminal may read the Downloads folder. With
+another default browser, open quick pay in Chrome yourself and save the page. A
+page you saved earlier reads the same way:
+
+```sh
+athena billing show page.pdf
+athena billing show page.pdf --json
+athena billing export page.pdf --ndjson > bills.ndjson
+```
+
+The PDF has your statement's code in its footer, and the code opens the bill with
+no sign-in, so keep the file private. `athena` never prints the code, and leaves
+the page out of the export unless you pass `--include-page`.
+
+A page `athena` cannot read in full is an error (exit 1), never a guess: a
+missing label, amounts that do not add up, nothing due, or a payment plan, whose
+printed form is not known yet. Details: [docs/api.md](docs/api.md#quick-pays-page).
 
 ## Profiles
 

@@ -2,6 +2,23 @@
 
 Releases before v0.7.1 are described on the repository's releases page.
 
+## v0.10.0
+
+- New: **`athena billing open`** opens athenahealth's quick pay page in your
+  browser with your statement's code filled in, waits for you to save the page as
+  a PDF, and shows the bill. The code comes from a prompt or stdin, and is in no
+  process's arguments. athena clicks nothing and reads nothing in the browser.
+- New: **`athena billing show <FILE>`** prints the bills on athenahealth's quick
+  pay page, saved from Chrome as a PDF (`billing-page/v1`): the amount due, what
+  was billed, adjusted and paid, and each open bill. It needs `pdftotext`
+  (poppler), and no sign-in or network.
+- New: **`athena billing export <FILE> --ndjson`** writes one patient's bills as
+  `records-stream/v1`: an Account and its Invoices. The page itself is left out
+  unless `--include-page` is given, since it holds the statement's code.
+- A page that cannot be read in full is an error, never a guess. That includes one
+  with nothing due and one that shows a payment plan.
+- `info` lists `billing` among its capabilities.
+
 ## v0.9.0
 
 On cli-common v0.57.0 and medical-common v0.6.21 (from v0.56.0 and v0.6.19).
