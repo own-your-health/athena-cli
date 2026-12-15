@@ -25,6 +25,8 @@ fn commands() -> Commands {
             ("records export", &["--ndjson"], Records),
             ("documents list", &[], Records),
             ("documents download", &["--all", "-o", "out/"], Records),
+            ("billing show", &["page.pdf"], Nothing),
+            ("billing export", &["page.pdf", "--ndjson"], Nothing),
             ("api", &["GET", "Patient/x"], Login),
             ("profiles list", &[], Nothing),
             ("profiles add", &["adult9"], Nothing),

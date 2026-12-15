@@ -1,0 +1,36 @@
+1/31/26, 9:05 AM                                   Make a Payment | Example Family Practice
+
+    Hi Sample,
+
+    Take care of your bills.
+
+                    Payment Due
+
+              Amount Due: $40.00
+              for 1 open bill
+
+              Bill Summary
+
+              Original cost (1 bill)                                                                              $1,200.00
+                      Insurance adjustment                                                                        -$300.00
+                      Insurance paid                                                                              -$850.00
+                      You previously paid                                                                         -$10.00
+                      Amount Due                                                                                  $40.00
+
+              Details
+
+              Showing oldest to newest
+
+                    Due Now
+
+              Bill for Sample Testpatient's visit with Example Clinician, NP on                                   Amount Due: $40.00
+              Jan 5, 2026
+              1 service in this bill:
+                  Example service A
+
+              View details
+
+              Questions?
+              Call your provider at (555) 010-0001.
+
+https://payment.patient.athenahealth.com/statement/?code=EXAMPLECODE&src=statement    1/1

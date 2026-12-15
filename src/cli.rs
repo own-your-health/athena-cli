@@ -30,6 +30,7 @@ use pk_cli_http::BlockingTransport;
 use pk_cli_selfupdate::{SelfUpdateArgs, Updater};
 use serde_json::{json, Map, Value};
 
+use crate::billing;
 use crate::config::{self, Config, Practice};
 use crate::directory::{self, Directory};
 use crate::documents;
@@ -101,6 +102,10 @@ pub enum Command {
     /// Files: documents and report forms, fetched as Binary (documents/v1).
     #[command(subcommand)]
     Documents(DocumentsCmd),
+    /// A practice's bills, from a quick pay page saved as a PDF. No sign-in
+    /// and no network.
+    #[command(subcommand)]
+    Billing(BillingCmd),
     /// A raw read from the signed-in FHIR server: `athena api GET Patient/<id>`.
     Api(ApiCmd),
     /// Update to the latest release from GitHub.
@@ -112,6 +117,37 @@ pub enum Command {
     Registration(RegistrationArgs),
     /// Machine-readable capability discovery (cli-info/v1).
     Info,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BillingCmd {
+    /// What the page says: the amount due, the summary and each open bill
+    /// (billing-page/v1).
+    Show {
+        /// Quick pay's "Make a Payment" page, printed from Chrome to a PDF
+        /// with headers and footers on.
+        file: PathBuf,
+    },
+    /// The page's bills as FHIR, in a records-stream/v1 stream on stdout.
+    Export(BillingExportCmd),
+}
+
+#[derive(Args, Debug)]
+pub struct BillingExportCmd {
+    /// Quick pay's "Make a Payment" page, printed from Chrome to a PDF with
+    /// headers and footers on.
+    pub file: PathBuf,
+    /// Write the stream to stdout. Required: it is the only output.
+    #[arg(long, required = true)]
+    pub ndjson: bool,
+    /// The patient's id (`billing show --json`), when the page has bills for
+    /// more than one.
+    #[arg(long, value_name = "ID")]
+    pub patient: Option<String>,
+    /// Put the saved page itself in the stream. It holds the statement's
+    /// code, which opens the bills with no sign-in.
+    #[arg(long)]
+    pub include_page: bool,
 }
 
 #[derive(Args, Debug)]
@@ -567,7 +603,8 @@ pub fn main() {
     // read, its `--json` document as stderr's last line, for medrec to read
     // its reason (medical-common v0.6.20). One that failed after the header
     // ended its stream and exited already.
-    let ndjson = matches!(&cli.command, Command::Records(RecordsCmd::Export(a)) if a.ndjson);
+    let ndjson = matches!(&cli.command, Command::Records(RecordsCmd::Export(a)) if a.ndjson)
+        || matches!(&cli.command, Command::Billing(BillingCmd::Export(_)));
     match run(cli) {
         Ok(0) => {}
         Ok(code) => std::process::exit(code),
@@ -605,6 +642,7 @@ pub fn run(cli: Cli) -> Result<i32, CliError> {
         Command::Profiles(_) => Some("profiles"),
         Command::Config(_) => Some("config"),
         Command::Orgs(_) => Some("orgs"),
+        Command::Billing(_) => Some("billing"),
         Command::SelfUpdate(_) => Some("self-update"),
         Command::Completions { .. } => Some("completions"),
         Command::Registration(_) => Some("registration"),
@@ -636,6 +674,7 @@ pub fn run(cli: Cli) -> Result<i32, CliError> {
         Command::Patients(PatientsCmd::List { org }) => patients_list(&ctx, org.as_deref()),
         Command::Records(RecordsCmd::Export(args)) => records_export(&ctx, args),
         Command::Documents(cmd) => documents_cmd(&ctx, cmd),
+        Command::Billing(cmd) => billing_cmd(&ctx, cmd),
         Command::Api(args) => api(&ctx, args),
         Command::SelfUpdate(args) => Updater {
             repo: REPO.into(),
@@ -652,6 +691,40 @@ pub fn run(cli: Cli) -> Result<i32, CliError> {
         Command::Info => info(&ctx),
     };
     done.map(|()| 0)
+}
+
+fn billing_cmd(ctx: &Ctx, cmd: BillingCmd) -> Result<(), CliError> {
+    let args = match cmd {
+        BillingCmd::Show { file } => {
+            let (_, page) = billing::read(&file)?;
+            if ctx.json {
+                output::json(&page.json());
+            } else {
+                print!("{}", page.text());
+            }
+            return Ok(());
+        }
+        BillingCmd::Export(args) => args,
+    };
+    if ctx.json {
+        return Err(CliError::Usage(
+            "--json and --ndjson are exclusive: the stream is the output".into(),
+        ));
+    }
+    let (bytes, page) = billing::read(&args.file)?;
+    let (patient, _) = page.select(args.patient.as_deref())?;
+    let header = page.header(&patient, now_rfc3339());
+    let file = args.include_page.then_some(bytes.as_slice());
+    let out = BufWriter::new(std::io::stdout().lock());
+    let written = export::write_stream(out, &header, now_rfc3339, |w| {
+        page.export(w, &patient, file)
+    });
+    // The header is out, or stdout is gone: the stream has ended either way.
+    if let Err(e) = written.and_then(|(_, error)| error.map_or(Ok(()), Err)) {
+        eprintln!("error: {e}");
+        std::process::exit(e.exit_code());
+    }
+    Ok(())
 }
 
 fn registration_cmd(ctx: &Ctx, args: &RegistrationArgs) -> Result<(), CliError> {
@@ -692,6 +765,7 @@ fn info(ctx: &Ctx) -> Result<(), CliError> {
             "patients",
             "records",
             "documents",
+            "billing",
             "api",
             pk_med_records::LOGIN_PROFILES,
             pk_med_records::REGISTRATION,

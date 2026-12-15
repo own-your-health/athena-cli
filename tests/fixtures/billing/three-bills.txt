@@ -1,0 +1,59 @@
+1/31/26, 9:05 AM                                   Make a Payment | Example Family Practice
+
+    Hi Sample,
+
+    Take care of your bills.
+
+                    Payment Due
+
+              Amount Due: $100.00
+              for 3 open bills
+
+              Bill Summary
+
+              Original cost (3 bills)                                                                             $160.00
+                      Insurance adjustment                                                                        -$40.00
+                      Insurance paid                                                                              $0.00
+                      You previously paid                                                                         -$20.00
+                      Amount Due                                                                                  $100.00
+
+              Details
+
+              Showing oldest to newest
+
+                    Due Now
+
+              Bill for Sample Testpatient's visit with Example Clinician, NP on Jan                               Amount Due: $25.00
+              5, 2026
+              1 service in this bill:
+                  Example service A
+
+              View details
+
+https://payment.patient.athenahealth.com/statement/?code=EXAMPLECODE&src=statement    1/2
+1/31/26, 9:05 AM                                   Make a Payment | Example Family Practice
+
+                    Due Now
+
+              Bill for Sample Testpatient's visit with Example Clinician, NP on                                   Amount Due: $35.00
+              Jan 5, 2026
+              2 services in this bill:
+                  Example service B
+                  Example service C with a name so long that
+                  it wraps
+
+              View details
+
+                    Due Now
+
+              Bill for Other Testpatient's visit with Second Clinician on Jan 12, 2026                            Amount Due: $40.00
+              2 services in this bill:
+                  Example service D
+                  Example service E
+
+              View details
+
+              Questions?
+              Call your provider at (555) 010-0001.
+
+https://payment.patient.athenahealth.com/statement/?code=EXAMPLECODE&src=statement    2/2

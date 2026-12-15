@@ -8,6 +8,7 @@
 //! (its environments, its endpoint directory, its button page) stays in
 //! [`env`], [`directory`] and [`login`].
 
+pub mod billing;
 pub mod cli;
 pub mod config;
 pub mod directory;
@@ -20,6 +21,7 @@ pub mod login;
 pub mod logout;
 pub mod oauth;
 pub mod practice;
+pub mod quickpay;
 pub mod registration;
 pub mod session;
 pub mod smart;

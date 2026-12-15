@@ -1,7 +1,7 @@
 [package]
 name = "athena-cli"
 description = "Unofficial CLI that downloads a patient's or caregiver's own records from athenahealth practices through athenahealth's patient-access FHIR API."
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 # pk-cli-auth's refresh lock uses File::try_lock (1.89).
 rust-version = "1.89"
@@ -40,13 +40,18 @@ serde = { version = "1", features = ["derive"] }
 # preserve_order: DTO fields render in build order (SPEC v1 §1.4).
 # raw_value: a resource is written to the stream as the server's own text,
 # so no number or key is re-serialized on the way through.
-serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+# arbitrary_precision: a bill's amount keeps the spelling the page prints
+# (`125.00`), as medical-common's bills ask.
+serde_json = { version = "1", features = ["preserve_order", "raw_value", "arbitrary_precision"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 # The base64 of Binary resources.
 base64 = "0.22"
 # A document id too long for a file name is shortened to a prefix and its
 # hash; the mock's PKCE check (S256) uses it too.
 sha2 = "0.11"
+# Chrome's debugging connection, for quick pay's one page visit. The version
+# pk-cli-browser uses; loopback only, so no TLS.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.21", features = ["test-util"] }

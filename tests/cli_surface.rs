@@ -132,6 +132,7 @@ fn info_describes_the_cli() {
             "patients",
             "records",
             "documents",
+            "billing",
             "api",
             "login-profiles",
             "registration"
