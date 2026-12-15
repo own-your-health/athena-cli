@@ -2,6 +2,7 @@ use super::*;
 use pk_med_records::stream::RecordsReader;
 
 const ONE: &str = include_str!("../tests/fixtures/billing/one-bill.txt");
+const PLAN: &str = include_str!("../tests/fixtures/billing/payment-plan.json");
 const THREE: &str = include_str!("../tests/fixtures/billing/three-bills.txt");
 
 fn stream(page: &Page, patient: &str, file: Option<&[u8]>) -> (Vec<Value>, Value, String) {
@@ -257,4 +258,53 @@ fn another_page_is_a_usage_error() {
         assert_eq!(e.exit_code(), 2, "{e}");
         assert!(!e.to_string().contains("EXAMPLECODE"));
     }
+}
+
+#[test]
+fn a_plan_changes_nothing_that_is_owed() {
+    let without = parse(ONE).unwrap();
+    let mut page = without.clone();
+    let plan = Plan::from_json(&serde_json::from_str(PLAN).unwrap()).unwrap();
+    page.bills[0].plan = Some(plan.id.clone());
+    page.plans = vec![plan];
+
+    let v = page.json();
+    assert_eq!(v["state"], OPEN);
+    assert_eq!(v["amount_due"].to_string(), "40.00");
+    assert_eq!(v["previously_paid"].to_string(), "10.00");
+    assert_eq!(v["bills"][0]["state"], OPEN);
+    assert_eq!(v["bills"][0]["payment_plan"], "EXAMPLE-PLAN");
+    assert_eq!(v["payment_plans"][0]["payments"][4]["state"], "scheduled");
+    assert!(page.text().contains("open with a payment plan"));
+
+    // The stream says a plan was left out, and is otherwise the same: no
+    // payment, and the whole amount still owed.
+    let (id, _) = page.select(None).unwrap();
+    let (lines, trailer, _) = stream(&page, &id, None);
+    let (expected, _, _) = stream(&without, &id, None);
+    assert_eq!(lines, expected);
+    assert!(of(&lines, "PaymentReconciliation").is_empty());
+    assert_eq!(trailer["complete"], true);
+    assert_eq!(trailer["skipped"][0]["code"], "unmapped");
+}
+
+#[test]
+fn a_printed_plan_is_refused_and_an_offer_of_one_is_not() {
+    let before = "              Questions?";
+    for label in [
+        "Your Payment Plan",
+        "Payment Plan Details",
+        "$8.25 for your payment plan",
+        "Here is Sample's payment plan.",
+        "Autopay Enabled",
+    ] {
+        let e = refused(&ONE.replace(before, &format!("              {label}\n{before}")));
+        assert!(e.contains("payment plan"), "{label}: {e}");
+    }
+    let offered = ONE.replace(
+        before,
+        &format!("              Set Up Payment Plan\n{before}"),
+    );
+    assert_ne!(offered, ONE);
+    assert_eq!(parse(&offered).unwrap(), parse(ONE).unwrap());
 }

@@ -32,11 +32,13 @@ API that the 21st Century Cures Act requires. athena uses only the second.
   "application", "The words "CAPI" or "PHR"", or, for Certified-API-only
   apps, "Test", "Temp" and the like.
 
-**Portal automation is not a route.** The [Developer Portal Terms and
+**Portal automation is not a route to records.** The [Developer Portal Terms and
 Conditions][terms] forbid it outright: you may not "apply systems to extract
 or modify information from the API or athenaOne using technology or methods
 such as those commonly referred to as "web scraping," "data scraping," or
-"screen scraping"". athena reads the API only.
+"screen scraping"". athena reads records through the API only. Bills are not in
+that API; athena reads them from a page the owner saved themselves
+([Quick pay's page](#quick-pays-page)), which sends athenahealth nothing.
 
 ### The terms a registration agrees to
 
@@ -627,6 +629,94 @@ field for what a source left out, athena writes that field beside
 `withheld` for the rest of `/v1`. **Unverified**: whether athenahealth
 sends such an outcome; the mock's `withheld` mode serves Epic's shape.
 
+## Quick pay's page
+
+A practice's bills are not in the patient-access API. athenahealth shows them on
+**quick pay**, `https://payment.patient.athenahealth.com/statement/`, which a
+statement's code opens with no account. `athena billing show` and `billing
+export` read that page after the owner has saved it: opened in Chrome, then
+Print, Save as PDF, with "Headers and footers" on. They read the local file
+through `pdftotext` (poppler; `ATHENA_PDFTOTEXT` names another one), and use no
+network, no keychain, no browser and no profile.
+
+**The code is a credential.** It is in the page's address
+(`?code=…&src=statement`), and so in the footer Chrome prints on every page of
+the PDF. athena drops those lines, has no field for the code, makes no id from
+it, and quotes no line of the page in an error. The PDF holds it all the same:
+treat the file as you would a password.
+
+**The address only fills in a form.** The bill loads once Continue is pressed,
+behind a reCAPTCHA check that a person is there. athena does not press it.
+
+### What is read
+
+| On the page | In `billing-page/v1` |
+|---|---|
+| Chrome's header: the day, "Make a Payment \| `<practice>`" | `printed`, `organization` |
+| "Amount Due: $…", "for N open bills" | `amount_due`; N must be the number of bills listed |
+| "Original cost" | `billed` |
+| "Insurance adjustment", printed negative | `insurance_adjustment` |
+| "Insurance paid", "You previously paid" | `insurance_paid`, `previously_paid`, both positive |
+| "Bill for `<patient>`'s visit with `<clinician>` on `<date>`" | a bill's `patient`, `provider`, `date` |
+| "N services in this bill:" and the lines under it | `service_count`, `services`: one text for them all when a long one wrapped, since the lines no longer tell them apart |
+| The line over a bill, "Due Now" | the bill's `status` |
+
+The page is read or refused (exit 1), never guessed at. Every label above but the
+status must be there. The summary must add up to the amount due, and so must the
+bills. A page with nothing due is refused as well: how quick pay prints a paid
+bill is not known yet, so athena never says "paid".
+
+### Payment plans
+
+Quick pay's own data has a plan's terms, in `getBillSummary.paymentPlans`:
+
+| Field | What it is |
+|---|---|
+| `billStatus` | `PAYMENT_SCHEDULED`, `PAYMENT_DUE`, `PARTIAL_PAYMENT_DUE`, `PAYMENT_OVERDUE`, `PAYMENT_VERY_OVERDUE`, `IN_COLLECTIONS`, `NO_PAYMENT_DUE`, `PAID` |
+| `frequency` | `Weekly`, `Biweekly`, `TwiceAMonth`, `Monthly`, `MonthlyFirstBusinessDay`, `MonthlyLastBusinessDay`, `OneTimeOn`; with `chargeDayOfWeek` and `chargeDayOfMonth` |
+| `installmentAmount`, `finalInstallmentAmount` | each payment, and the last one |
+| `numberOfInstallments`, `numberOfInstallmentsPaid`, `numberOfInstallmentsDue` | counts |
+| `firstInstallmentDate`, `payOffDate` | the first payment's date and the pay-off date |
+| `originalBalance`, `remainingBalance`, `amountDue` | the balance, and what the plan asks for now |
+| `card` | set when a card is charged for each payment: autopay |
+| `claims` | the bills on the plan |
+
+It lists no payment of the plan, so in `payment_plans[].payments` only the first
+and the last have a date, and the last has an amount only when
+`finalInstallmentAmount` gives it: it can differ from the others by rounding. A
+payment is `paid`, `due` or `scheduled` from the counts alone.
+
+**A scheduled payment has not happened.** It is never counted as paid, the amount
+due is not lowered by it, and a bill on a plan is `open`. `billing export` leaves
+a plan out, with a skip coded `unmapped`: the records stream has no form for one.
+
+**Unverified**: the field names and statuses are those quick pay's app asks for,
+and no answer with a plan has been seen. How a plan is printed is not known
+either, so a saved page that shows one is refused, and `payment_plans` is empty
+for every page that reads.
+
+### The export
+
+`billing export <FILE> --ndjson` writes one patient's bills as `records-stream/v1`
+the way medical-common maps bills (DESIGN §1.10), `method` `portal`. A page with
+bills for several patients needs `--patient <ID>`, from `billing show --json`.
+
+- **Ids** are digests, since quick pay shows no number for a practice, a patient
+  or a bill. A practice's is of its name; a patient's of that and theirs; a
+  bill's of the patient, the visit's date, the clinician and the services. The
+  amount is left out, so a payment does not change the id. Bills alike in all
+  four are told apart by their order.
+- **The summary's amounts** are on the Invoice only when the page has one bill.
+  With more, the page does not say which bill each part belongs to, and an
+  Invoice has its own amount due alone.
+- **"You previously paid" is a total with no date.** It is the Invoice's
+  `patient-payment` component, under the same rule, and never a
+  `PaymentReconciliation`.
+- **`lastUpdated`** is the day the page was printed, at 00:00:00Z.
+- **The page itself is left out**, with a skip coded `holds_code`, because it
+  holds the code. `--include-page` exports it as a `bill` DocumentReference and
+  its Binary, code included.
+
 ## The sandbox
 
 From the [Onboarding Overview][onboarding]: "We have also configured a dummy
@@ -667,6 +757,8 @@ token.
 | athenahealth's login widget signs in whoever is signed in in that browser already, so a second login in the same browser can get the first one's records | Each login profile signs in in its own Chrome profile (v0.4.0); `--no-browser` asks for a private window; a sign-in from another login than its profile's others is stored with a warning |
 | The RelatedPerson search can answer 401 ("error calling the PDP service", or "Invalid auth request type") to a token that reads everything else | After one renewal, a `forbidden` skip if `Patient/<id>` still reads; otherwise exit 3 |
 | A new app's client id can be unknown to athenahealth's API gateway after Okta accepts it. Sign-in and consent work, then the token endpoint answers 401 `{"error":"InvalidClient","detailedmessage":"The provided client is not valid in the preview environment"}` (seen 2026-11; it cleared by itself, 16 to 18 hours after the app was created). A token request with a made-up code tells the two apart: 401 `InvalidClient` while the gateway does not know the client, 400 `invalid_grant` once it does. The issuer's own Okta token endpoint accepts the client meanwhile, and the FHIR API reads with the token it issues, but its answer names no patient and a token renewed there is refused (401) | Exit 5 with that message; nothing is stored. athena uses only the token endpoint the SMART configuration names; sign in again once a made-up code gets 400 |
+| Quick pay's address opens the bill with no sign-in, and Chrome prints it on each page of a saved PDF | The lines with it are dropped; the PDF is exported only with `--include-page` |
+| Quick pay's "You previously paid" has no date, and a plan's payments have not happened | Neither is exported as a payment |
 
 [r233]: https://docs.athenahealth.com/api/resources/233-release-developer-console-allows-self-service-onboarding-all-apps-using-only
 [r227]: https://docs.athenahealth.com/api/resources/227-release-updated-enable-authentication-against-multiple-athenaone-practices

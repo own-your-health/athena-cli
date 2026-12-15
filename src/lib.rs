@@ -20,6 +20,7 @@ pub mod http;
 pub mod login;
 pub mod logout;
 pub mod oauth;
+pub mod payment_plan;
 pub mod practice;
 pub mod quickpay;
 pub mod registration;

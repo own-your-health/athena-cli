@@ -22,6 +22,7 @@ use pk_med_records::dto::{kind, Organization, PatientContext};
 use serde_json::{json, Map, Number, Value};
 use sha2::{Digest, Sha256};
 
+use crate::payment_plan::Plan;
 use crate::stream::{self, Header, Skip, Writer};
 
 /// `billing show --json`.
@@ -80,6 +81,25 @@ impl Cents {
         Some(Cents(if negative { -cents } else { cents }))
     }
 
+    /// A JSON amount in dollars, a number or a string, with at most two
+    /// decimals. Its digits are read as written, never through a float.
+    pub fn from_json(v: &Value) -> Option<Cents> {
+        let raw = match v {
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            _ => return None,
+        };
+        let (sign, digits) = match raw.strip_prefix('-') {
+            Some(rest) => ("-", rest),
+            None => ("", raw.as_str()),
+        };
+        let (whole, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+        if frac.is_empty() || frac.len() > 2 {
+            return None;
+        }
+        Cents::parse(&format!("{sign}${whole}.{frac:0<2}"))
+    }
+
     /// `-12.30`.
     pub fn decimal(self) -> String {
         let sign = if self.0 < 0 { "-" } else { "" };
@@ -91,6 +111,14 @@ impl Cents {
     /// which Cargo.toml turns on, keeps it.
     pub fn number(self) -> Number {
         self.decimal().parse().expect("a decimal is a JSON number")
+    }
+}
+
+/// An amount for a person, `-$12.30`.
+pub(crate) fn money(c: Cents) -> String {
+    match c.decimal().strip_prefix('-') {
+        Some(rest) => format!("-${rest}"),
+        None => format!("${}", c.decimal()),
     }
 }
 
@@ -110,6 +138,8 @@ pub struct Bill {
     pub due: Cents,
     /// The page's line over the bill (`Due Now`).
     pub status: Option<String>,
+    /// The id of the payment plan it is on. It is open all the same.
+    pub plan: Option<String>,
 }
 
 /// What the page says.
@@ -126,15 +156,18 @@ pub struct Page {
     pub insurance_paid: Cents,
     /// Positive, and a total only: the page dates no payment.
     pub previously_paid: Cents,
+    /// What the page asks for, whatever a plan schedules.
     pub due: Cents,
     pub bills: Vec<Bill>,
+    /// None from a saved page: one that shows a plan is refused by [`parse`].
+    pub plans: Vec<Plan>,
 }
 
 /// The whole page's state. A page with nothing due is refused by [`parse`]:
 /// its wording has not been seen.
 pub const OPEN: &str = "open";
 
-fn unreadable(what: &str) -> CliError {
+pub(crate) fn unreadable(what: &str) -> CliError {
     CliError::Other(format!(
         "this quick pay page is not one athena can read: {what}. Nothing was guessed"
     ))
@@ -185,7 +218,7 @@ fn body(text: &str) -> Result<(String, String, Vec<&str>), CliError> {
 }
 
 /// Chrome's printed date, `1/31/26`, as `YYYY-MM-DD`.
-fn printed_day(raw: &str) -> Option<String> {
+pub(crate) fn printed_day(raw: &str) -> Option<String> {
     let mut parts = raw.trim().split('/');
     let (m, d, y) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() || !matches!(y.len(), 2 | 4) {
@@ -229,7 +262,7 @@ fn visit_day(raw: &str) -> Option<String> {
     iso(year.parse().ok()?, m, day.trim().parse().ok()?)
 }
 
-fn iso(y: u32, m: u32, d: u32) -> Option<String> {
+pub(crate) fn iso(y: u32, m: u32, d: u32) -> Option<String> {
     let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
     let last = match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -274,9 +307,28 @@ fn service_count(line: &str) -> Option<usize> {
         .flatten()
 }
 
+/// Whether a line is one of those quick pay shows for a plan that exists.
+/// The button that offers one, "Set Up Payment Plan", is not.
+fn shows_a_plan(line: &str) -> bool {
+    let line = squeeze(line).to_ascii_lowercase().replace('\u{2019}', "'");
+    [
+        "your payment plan",
+        "payment plan details",
+        "'s payment plan",
+    ]
+    .iter()
+    .any(|label| line.contains(label))
+        || line == "autopay enabled"
+}
+
 /// Read the page's text (`pdftotext -layout`).
 pub fn parse(text: &str) -> Result<Page, CliError> {
     let (printed, organization, lines) = body(text)?;
+    if lines.iter().any(|l| shows_a_plan(l)) {
+        return Err(unreadable(
+            "it shows a payment plan, and how quick pay prints one is not known yet",
+        ));
+    }
     let at = |label: &str| {
         lines
             .iter()
@@ -344,6 +396,7 @@ pub fn parse(text: &str) -> Result<Page, CliError> {
         previously_paid,
         due,
         bills,
+        plans: Vec::new(),
     })
 }
 
@@ -421,6 +474,7 @@ fn bills(lines: &[&str]) -> Result<Vec<Bill>, CliError> {
             services,
             due,
             status,
+            plan: None,
         });
     }
     Ok(out)
@@ -528,6 +582,9 @@ impl Page {
                 if let Some(s) = &b.status {
                     v["status"] = s.clone().into();
                 }
+                if let Some(plan) = &b.plan {
+                    v["payment_plan"] = plan.clone().into();
+                }
                 v
             })
             .collect();
@@ -543,15 +600,12 @@ impl Page {
             "previously_paid": self.previously_paid.number(),
             "amount_due": self.due.number(),
             "bills": bills,
+            "payment_plans": self.plans.iter().map(Plan::json).collect::<Vec<_>>(),
         })
     }
 
     /// The page for a person.
     pub fn text(&self) -> String {
-        let money = |c: Cents| match c.decimal().strip_prefix('-') {
-            Some(rest) => format!("-${rest}"),
-            None => format!("${}", c.decimal()),
-        };
         let mut out = format!(
             "{}: {} due on {} open {} (page printed {})\n",
             self.organization,
@@ -575,16 +629,24 @@ impl Page {
         }
         for b in &self.bills {
             out.push_str(&format!(
-                "\n{}  {}  {}: {} due ({})\n",
+                "\n{}  {}  {}: {} due ({}{})\n",
                 b.date,
                 b.patient,
                 b.provider,
                 money(b.due),
-                b.status.as_deref().unwrap_or(OPEN)
+                b.status.as_deref().unwrap_or(OPEN),
+                if b.plan.is_some() {
+                    ", open with a payment plan"
+                } else {
+                    ""
+                }
             ));
             for s in &b.services {
                 out.push_str(&format!("  {s}\n"));
             }
+        }
+        for plan in &self.plans {
+            out.push_str(&plan.text());
         }
         out
     }
@@ -644,6 +706,17 @@ impl Page {
         patient: &str,
         file: Option<&[u8]>,
     ) -> Result<(), CliError> {
+        if !self.plans.is_empty() {
+            w.skip(Skip {
+                resource_type: None,
+                id: None,
+                search: None,
+                reason: "a payment plan is left out: the records stream has no form for one, and \
+                         a scheduled payment is not a payment"
+                    .into(),
+                code: "unmapped".into(),
+            });
+        }
         let mut write = |v: Value| w.resource(&RawResource::from_value(&v)?).map(|_| ());
         let at = format!("{}T00:00:00Z", self.printed);
         let meta = json!({
