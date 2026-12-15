@@ -157,8 +157,9 @@ pub struct BillingExportCmd {
     /// Write the stream to stdout. Required: it is the only output.
     #[arg(long, required = true)]
     pub ndjson: bool,
-    /// The patient's id (`billing show --json`), when the page has bills for
-    /// more than one.
+    /// Whose bills, when the page has more than one patient's: the id `billing
+    /// show --json` gives. It is made from the page, so no label and no FHIR
+    /// id works here.
     #[arg(long, value_name = "ID")]
     pub patient: Option<String>,
     /// Put the saved page itself in the stream. It holds the statement's
@@ -735,6 +736,10 @@ fn billing_open_cmd(ctx: &Ctx, args: BillingOpenCmd) -> Result<(), CliError> {
         std::time::Duration::from_secs(args.timeout),
         &mut |line| eprintln!("{line}"),
     )?;
+    eprintln!(
+        "The saved PDF has the statement's code in its footer, which opens the bill with no \
+         sign-in: keep it private."
+    );
     if ctx.json {
         let mut v = page.json();
         v["file"] = file.display().to_string().into();

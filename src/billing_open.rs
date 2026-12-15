@@ -21,12 +21,15 @@ use std::time::{Duration, Instant, SystemTime};
 use pk_cli_core::CliError;
 use pk_cli_secrets::Secret;
 
-use crate::billing::{self, Page};
+use crate::billing::{self, Page, Saved};
 
 /// The page, without its query.
 pub const PAGE: &str = "https://payment.patient.athenahealth.com/statement/";
 /// How long the redirect file stays for the browser to read it.
 const REDIRECT_LIFE: Duration = Duration::from_secs(30);
+/// A redirect directory this old was left by an athena that was killed.
+const STALE: Duration = Duration::from_secs(300);
+const PREFIX: &str = "athena-quickpay-";
 /// How long the opener gets. One that is still running then is the browser.
 const OPENER_WAIT: Duration = Duration::from_secs(10);
 /// A file's creation time can trail the clock by a filesystem's tick.
@@ -67,8 +70,9 @@ impl Redirect {
     }
 
     fn create() -> Result<Redirect, CliError> {
+        clear_stale(&std::env::temp_dir());
         let dir = std::env::temp_dir().join(format!(
-            "athena-quickpay-{}-{}",
+            "{PREFIX}{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -116,6 +120,22 @@ impl Drop for Redirect {
                     self.dir.display()
                 );
             }
+        }
+    }
+}
+
+/// Delete what a killed run left. Another user's directory refuses, and a
+/// link is left alone.
+fn clear_stale(temp: &Path) {
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(PREFIX);
+        let old = || {
+            let meta = entry.metadata().ok()?;
+            let age = meta.modified().ok()?.elapsed().ok()?;
+            Some(meta.is_dir() && age > STALE)
+        };
+        if ours && old() == Some(true) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -231,20 +251,18 @@ impl Downloads {
                 .is_ok_and(|made| made + CLOCK_SLACK >= self.since)
     }
 
-    /// Wait for the page. `tick` runs at each look at the folder, and `say`
-    /// gets a line for the owner.
+    /// Wait for the page. `say` gets a line for the owner.
     fn wait(
         &self,
         timeout: Duration,
-        mut tick: impl FnMut(),
         say: &mut dyn FnMut(&str),
     ) -> Result<(PathBuf, Page), CliError> {
         let deadline = Instant::now() + timeout;
         let mut last: HashMap<PathBuf, Seen> = HashMap::new();
         let mut read: HashMap<PathBuf, Seen> = HashMap::new();
-        let mut unreadable: Option<CliError> = None;
+        let mut no_text: HashSet<PathBuf> = HashSet::new();
+        let mut refused: Option<CliError> = None;
         loop {
-            tick();
             for (path, meta) in self.pdfs()? {
                 if !self.is_new(&path, &meta) {
                     continue;
@@ -260,14 +278,25 @@ impl Downloads {
                 }
                 read.insert(path.clone(), now);
                 let left = deadline.saturating_duration_since(Instant::now());
+                no_text.remove(&path);
                 match billing::recognize(&path, left.max(Duration::from_secs(5))) {
-                    Ok(Some(page)) => return Ok((path, page)),
-                    Ok(None) => {}
-                    Err(e) => {
-                        say(&format!("The page you saved cannot be read: {e}"));
-                        say("Still waiting: wait for the bill to load, then save it under a new name.");
-                        unreadable = Some(e);
+                    Saved::Bill(page) => return Ok((path, *page)),
+                    Saved::Other => {}
+                    Saved::NoText => {
+                        no_text.insert(path);
                     }
+                    Saved::Refused { error, again: true } => {
+                        say(&format!("The page you saved cannot be read: {error}"));
+                        if let Some(remedy) = error.remedy() {
+                            say(&format!("To fix it: {remedy}."));
+                        }
+                        say("Still waiting: save it again, under a new name.");
+                        refused = Some(error);
+                    }
+                    Saved::Refused {
+                        error,
+                        again: false,
+                    } => return Err(error),
                 }
             }
             if Instant::now() >= deadline {
@@ -278,15 +307,21 @@ impl Downloads {
                     .min(deadline.saturating_duration_since(Instant::now())),
             );
         }
-        if let Some(e) = unreadable {
+        if let Some(e) = refused {
             return Err(e);
         }
         // Their number only: a name can say what another document is.
-        let others = match read.len() {
+        let mut others = match read.len() {
             0 => String::new(),
-            1 => " (1 other new PDF was left alone)".into(),
-            n => format!(" ({n} other new PDFs were left alone)"),
+            1 => " (1 other new PDF was left alone".into(),
+            n => format!(" ({n} other new PDFs were left alone"),
         };
+        if !no_text.is_empty() {
+            others.push_str(&format!("; pdftotext could not read {}", no_text.len()));
+        }
+        if !others.is_empty() {
+            others.push(')');
+        }
         Err(CliError::Other(format!(
             "no quick pay page was saved to {} within {} seconds{others}",
             self.dir.display(),
@@ -317,6 +352,12 @@ pub fn run(
     .map_err(|e| CliError::Other(format!("Ctrl-C cannot be handled: {e}")))?;
     redirect.write(&code)?;
     drop(code);
+    // On a thread of its own, so nothing that takes long keeps the file.
+    let dir = redirect.dir.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(REDIRECT_LIFE);
+        let _ = std::fs::remove_dir_all(&dir);
+    });
     opener(&redirect.file())?;
     say("Quick pay is opening in your browser. athena clicks nothing and reads nothing there.");
     say("1. Press Continue, and wait for the bill.");
@@ -326,17 +367,7 @@ pub fn run(
         downloads.dir.display(),
         timeout.as_secs()
     ));
-    let opened = Instant::now();
-    let mut redirect = Some(redirect);
-    downloads.wait(
-        timeout,
-        || {
-            if opened.elapsed() >= REDIRECT_LIFE {
-                redirect = None;
-            }
-        },
-        say,
-    )
+    downloads.wait(timeout, say)
 }
 
 #[cfg(test)]

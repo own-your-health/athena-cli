@@ -306,6 +306,7 @@ fn open_shows_the_page_the_owner_saves() {
     assert!(r.out.starts_with("Example Family Practice: $40.00 due"));
     assert!(r.out.contains(&format!("Saved page: {}", saved.display())));
     assert!(r.err.contains("Press Continue"), "{}", r.err);
+    assert!(r.err.contains("keep it private"), "{}", r.err);
     // The browser was sent to the page, code and all, by the file alone.
     let redirect = std::fs::read_to_string(open.home.join("redirect")).unwrap();
     assert!(redirect.contains("payment.patient.athenahealth.com/statement/?code=EXAMPLECODE"));
@@ -369,20 +370,33 @@ fn open_passes_over_other_pdfs_and_old_ones() {
 }
 
 #[test]
-fn open_says_why_a_saved_page_cannot_be_read() {
+fn open_ends_at_a_page_saving_again_does_not_help() {
     let open = Open::new();
     let plan = fixture("one-bill.txt").replace("Questions?", "Your Payment Plan\nQuestions?");
     std::fs::write(open.home.join("plan.pdf"), pdf(&plan)).unwrap();
-    let saves = "cp \"$H/plan.pdf\" \"$D/page.pdf\"";
-    let r = open.run(saves, &["--timeout", "4"]);
+    let started = std::time::Instant::now();
+    let r = open.run("cp \"$H/plan.pdf\" \"$D/page.pdf\"", &["--timeout", "60"]);
     assert_eq!((r.exit, r.out.as_str()), (1, ""), "{}", r.err);
     assert!(r.err.contains("payment plan"), "{}", r.err);
-    // One that reads, saved next, is taken.
-    let saves = format!("{saves}; sleep 4; cp \"$H/quickpay.pdf\" \"$D/again.pdf\"");
+    assert!(started.elapsed().as_secs() < 40, "it waited out the time");
+}
+
+#[test]
+fn open_says_why_a_saved_page_cannot_be_read_and_waits_for_another() {
+    let sums = fixture("one-bill.txt").replace("$1,200.00", "$1,201.00");
+    let bad = "cp \"$H/bad.pdf\" \"$D/page.pdf\"";
     let open = Open::new();
-    std::fs::write(open.home.join("plan.pdf"), pdf(&plan)).unwrap();
+    std::fs::write(open.home.join("bad.pdf"), pdf(&sums)).unwrap();
+    let r = open.run(bad, &["--timeout", "4"]);
+    assert_eq!((r.exit, r.out.as_str()), (1, ""), "{}", r.err);
+    assert!(r.err.contains("does not add up"), "{}", r.err);
+
+    let open = Open::new();
+    std::fs::write(open.home.join("bad.pdf"), pdf(&sums)).unwrap();
+    let saves = format!("{bad}; sleep 4; cp \"$H/quickpay.pdf\" \"$D/again.pdf\"");
     let r = open.run(&saves, &["--timeout", "20"]);
     assert_eq!(r.exit, 0, "{}", r.err);
+    assert!(r.err.contains("save it again"), "{}", r.err);
     assert!(r.out.contains("again.pdf"));
 }
 

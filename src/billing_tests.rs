@@ -60,6 +60,11 @@ fn amounts_are_read_as_printed_or_not_at_all() {
     ] {
         assert_eq!(Cents::parse(raw), None, "{raw}");
     }
+    assert_eq!(
+        Cents::parse("$1,000,000,000.00"),
+        Some(Cents(100_000_000_000))
+    );
+    assert_eq!(Cents::parse("$1,000,000,001.00"), None);
     assert_eq!(Cents(-1230).number().to_string(), "-12.30");
     assert_eq!(Cents(12_500).number().to_string(), "125.00");
 }
@@ -307,4 +312,44 @@ fn a_printed_plan_is_refused_and_an_offer_of_one_is_not() {
     );
     assert_ne!(offered, ONE);
     assert_eq!(parse(&offered).unwrap(), parse(ONE).unwrap());
+}
+
+#[test]
+fn a_date_that_may_be_day_first_is_refused() {
+    for header in ["5/1/26, 09:05", "5/1/26, 9:05 am", "2026-01-05, 9:05 a.m."] {
+        let text = ONE.replace("1/31/26, 9:05 AM", header);
+        assert_ne!(text, ONE);
+        assert_eq!(parse(&text).unwrap_err().exit_code(), 2, "{header}");
+    }
+    // Chrome puts a narrow space before AM.
+    let text = ONE.replace("9:05 AM", "9:05\u{202f}AM");
+    assert_eq!(parse(&text).unwrap(), parse(ONE).unwrap());
+}
+
+#[test]
+fn a_saved_file_is_judged() {
+    let kind = |text: &str| match judge(text) {
+        Saved::Bill(_) => "bill",
+        Saved::Other => "other",
+        Saved::NoText => "no text",
+        Saved::Refused { again: true, .. } => "again",
+        Saved::Refused { again: false, .. } => "final",
+    };
+    let bare: String = ONE
+        .lines()
+        .filter(|l| !l.contains(TITLE) && !l.contains(SITE_HOST))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let paid = ONE.replace("-$10.00", "-$50.00").replace("$40.00", "$0.00");
+    let plan = ONE.replace("Questions?", "Your Payment Plan\nQuestions?");
+    for (text, want) in [
+        (ONE, "bill"),
+        ("A letter", "other"),
+        (&bare, "again"),
+        (&ONE.replace("$1,200.00", "$1,201.00"), "again"),
+        (&paid, "final"),
+        (&plan, "final"),
+    ] {
+        assert_eq!(kind(text), want, "{text}");
+    }
 }

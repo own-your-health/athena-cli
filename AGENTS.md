@@ -26,7 +26,7 @@ from [cli-common](https://github.com/piekstra/cli-common).
 | `src/practice.rs` | which practice a record is at: the export header's organization `name` and `location` for an athenahealth-wide sign-in, from a practice profile with the patient id's practice id, else the cached directory (`docs/api.md`, "Which practice a record is at") |
 | `src/documents.rs` | `documents/v1` over DocumentReference and DiagnosticReport, `Binary` fetch and file-type check |
 | `src/billing.rs` | `athena billing`: quick pay's page as the owner saved it, read through `pdftotext` or refused; `billing-page/v1`; the Account and Invoices of medical-common DESIGN §1.10. The statement's code in the page's address is a credential: no field, id, error or log has it |
-| `src/billing_open.rs` | `athena billing open`: quick pay in the owner's default browser, by a local redirect file so the code is in no argument, then the wait for the PDF they save |
+| `src/billing_open.rs` | `athena billing open`: quick pay in the owner's default browser, by a local redirect file so the code is in no argument, then the wait for the PDF they save. Opening a local file in the browser and deleting it on Ctrl-C are candidates for cli-common; `ctrlc` takes one handler a process, so no command may combine this with a `pk-cli-browser` window |
 | `src/payment_plan.rs` | a payment plan on a quick pay bill, from the page's own data. A scheduled payment is never a payment made. No command reaches it yet: no saved page that shows a plan is read |
 | `src/http.rs` | the request trait (revocation, the directory), origins |
 | `tests/support/mock.rs` | a mock athenahealth practice on 127.0.0.1 (also `make mock`) |

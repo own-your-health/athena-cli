@@ -194,6 +194,9 @@ athena billing open                  # asks for the statement's code
 3. Save it to Downloads under a new name. `athena` sees the file and shows the
    bill. It clicks nothing and reads nothing in the browser.
 
+Chrome must be in US English: in other languages the date it prints can be read
+two ways, and `athena` refuses it.
+
 macOS may ask once whether your terminal may read the Downloads folder. With
 another default browser, open quick pay in Chrome yourself and save the page. A
 page you saved earlier reads the same way:

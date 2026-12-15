@@ -64,3 +64,30 @@ fn a_browser_that_does_not_open_leaves_nothing() {
     assert!(!given.borrow().exists());
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn what_a_killed_run_left_is_deleted() {
+    let temp = std::env::temp_dir().join(format!("athena-cli-stale-{}", std::process::id()));
+    let make = |name: &str, age: Duration| {
+        let dir = temp.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("open.html"), "EXAMPLECODE").unwrap();
+        let then = SystemTime::now() - age;
+        std::fs::File::open(&dir)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        dir
+    };
+    let hour = Duration::from_secs(3600);
+    let old = make("athena-quickpay-1-1", hour);
+    let running = make("athena-quickpay-2-2", Duration::ZERO);
+    let other = make("another-program", hour);
+    clear_stale(&temp);
+    assert_eq!(
+        (old.exists(), running.exists(), other.exists()),
+        (false, true, true)
+    );
+    std::fs::remove_dir_all(&temp).unwrap();
+}

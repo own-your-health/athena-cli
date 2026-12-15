@@ -43,6 +43,9 @@ const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const PDFTOTEXT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// No bill is near it: a larger amount is a misread one.
+const MAX_DOLLARS: i64 = 1_000_000_000;
+
 /// An amount in whole cents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Cents(pub i64);
@@ -73,11 +76,9 @@ impl Cents {
         if frac.len() != 2 || !digits(frac) {
             return None;
         }
-        let cents = number
-            .parse::<i64>()
-            .ok()?
-            .checked_mul(100)?
-            .checked_add(frac.parse().ok()?)?;
+        // Small enough that a whole page of them cannot overflow a sum.
+        let dollars = number.parse::<i64>().ok().filter(|n| *n <= MAX_DOLLARS)?;
+        let cents = dollars * 100 + frac.parse::<i64>().ok()?;
         Some(Cents(if negative { -cents } else { cents }))
     }
 
@@ -167,6 +168,11 @@ pub struct Page {
 /// its wording has not been seen.
 pub const OPEN: &str = "open";
 
+/// The two refusals that saving the page again does not change.
+const SHOWS_A_PLAN: &str = "it shows a payment plan, and how quick pay prints one is not known yet";
+const NOTHING_DUE: &str =
+    "it shows nothing due, and how quick pay words a paid bill is not known yet";
+
 pub(crate) fn unreadable(what: &str) -> CliError {
     CliError::Other(format!(
         "this quick pay page is not one athena can read: {what}. Nothing was guessed"
@@ -175,6 +181,16 @@ pub(crate) fn unreadable(what: &str) -> CliError {
 
 fn missing(label: &str) -> CliError {
     unreadable(&format!("it has no readable \"{label}\""))
+}
+
+fn not_the_page() -> CliError {
+    CliError::Usage(
+        "this is not quick pay's \"Make a Payment\" page printed with its header and footer".into(),
+    )
+    .with_remedy(
+        "open the page in Chrome, in US English, then Print, Save as PDF, with \"Headers and \
+         footers\" on",
+    )
 }
 
 /// The text of the page's lines, with Chrome's printed header and footer
@@ -191,7 +207,14 @@ fn body(text: &str) -> Result<(String, String, Vec<&str>), CliError> {
             continue;
         }
         if let Some((before, practice)) = line.split_once(TITLE) {
-            let day = before.split(',').next().and_then(printed_day);
+            // Chrome prints the date as its own language does. Only US
+            // English ends the time so, and only there is the month first.
+            let us = before.trim_end().ends_with("AM") || before.trim_end().ends_with("PM");
+            let day = before
+                .split(',')
+                .next()
+                .filter(|_| us)
+                .and_then(printed_day);
             if let (Some(day), false) = (day, practice.trim().is_empty()) {
                 let this = (day, squeeze(practice));
                 if header.as_ref().is_some_and(|h| *h != this) {
@@ -206,13 +229,7 @@ fn body(text: &str) -> Result<(String, String, Vec<&str>), CliError> {
         }
     }
     let (Some((day, practice)), true) = (header, from_site) else {
-        return Err(CliError::Usage(
-            "this is not quick pay's \"Make a Payment\" page printed with its header and footer"
-                .into(),
-        )
-        .with_remedy(
-            "open the page in Chrome, then Print, Save as PDF, with \"Headers and footers\" on",
-        ));
+        return Err(not_the_page());
     };
     Ok((day, practice, lines))
 }
@@ -325,9 +342,7 @@ fn shows_a_plan(line: &str) -> bool {
 pub fn parse(text: &str) -> Result<Page, CliError> {
     let (printed, organization, lines) = body(text)?;
     if lines.iter().any(|l| shows_a_plan(l)) {
-        return Err(unreadable(
-            "it shows a payment plan, and how quick pay prints one is not known yet",
-        ));
+        return Err(unreadable(SHOWS_A_PLAN));
     }
     let at = |label: &str| {
         lines
@@ -375,9 +390,7 @@ pub fn parse(text: &str) -> Result<Page, CliError> {
 
     let bills = bills(&lines[details + 1..end])?;
     if due.0 <= 0 || bills.is_empty() {
-        return Err(unreadable(
-            "it shows nothing due, and how quick pay words a paid bill is not known yet",
-        ));
+        return Err(unreadable(NOTHING_DUE));
     }
     if bills.len() != open {
         return Err(unreadable(
@@ -905,19 +918,55 @@ pub fn read(path: &Path) -> Result<(Vec<u8>, Page), CliError> {
     Ok((bytes, page))
 }
 
-/// A file that may be the saved page: `None` when it is another document, or
-/// not a whole PDF yet. An error is quick pay's page, which cannot be read.
-pub fn recognize(path: &Path, limit: Duration) -> Result<Option<Page>, CliError> {
-    let readable = std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_FILE_BYTES);
-    let Some(text) = readable
-        .then(|| pdf_text(path, limit.min(PDFTOTEXT_TIMEOUT)).ok())
-        .flatten()
-    else {
-        return Ok(None);
-    };
-    match body(&text) {
-        Ok(_) => parse(&text).map(Some),
-        Err(_) => Ok(None),
+/// What a file that may be the saved page turned out to be.
+pub enum Saved {
+    Bill(Box<Page>),
+    /// Another document.
+    Other,
+    /// `pdftotext` gave no text: not a whole PDF yet, or never one.
+    NoText,
+    /// Quick pay's page, which cannot be read. `again` when the owner can
+    /// save it again and have it read.
+    Refused {
+        error: CliError,
+        again: bool,
+    },
+}
+
+pub fn recognize(path: &Path, limit: Duration) -> Saved {
+    let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_FILE_BYTES);
+    if !small {
+        return Saved::Other;
+    }
+    match pdf_text(path, limit.min(PDFTOTEXT_TIMEOUT)) {
+        Ok(text) => judge(&text),
+        Err(_) => Saved::NoText,
+    }
+}
+
+fn judge(text: &str) -> Saved {
+    if body(text).is_err() {
+        // The page without Chrome's header and footer still has its labels.
+        let labelled = ["Bill Summary", "You previously paid"]
+            .iter()
+            .all(|label| text.contains(label))
+            && text.lines().any(|l| service_count(l.trim()).is_some());
+        return if labelled {
+            Saved::Refused {
+                error: not_the_page(),
+                again: true,
+            }
+        } else {
+            Saved::Other
+        };
+    }
+    match parse(text) {
+        Ok(page) => Saved::Bill(Box::new(page)),
+        Err(error) => {
+            let said = error.to_string();
+            let again = !(said.contains(SHOWS_A_PLAN) || said.contains(NOTHING_DUE));
+            Saved::Refused { error, again }
+        }
     }
 }
 
