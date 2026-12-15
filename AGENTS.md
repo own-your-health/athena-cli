@@ -26,8 +26,8 @@ from [cli-common](https://github.com/piekstra/cli-common).
 | `src/practice.rs` | which practice a record is at: the export header's organization `name` and `location` for an athenahealth-wide sign-in, from a practice profile with the patient id's practice id, else the cached directory (`docs/api.md`, "Which practice a record is at") |
 | `src/documents.rs` | `documents/v1` over DocumentReference and DiagnosticReport, `Binary` fetch and file-type check |
 | `src/billing.rs` | `athena billing`: quick pay's page as the owner saved it, read through `pdftotext` or refused; `billing-page/v1`; the Account and Invoices of medical-common DESIGN §1.10. The statement's code in the page's address is a credential: no field, id, error or log has it |
+| `src/billing_open.rs` | `athena billing open`: quick pay in the owner's default browser, by a local redirect file so the code is in no argument, then the wait for the PDF they save |
 | `src/payment_plan.rs` | a payment plan on a quick pay bill, from the page's own data. A scheduled payment is never a payment made. No command reaches it yet: no saved page that shows a plan is read |
-| `src/quickpay.rs` | one visit to quick pay in a Chrome window, for the owner to press Continue in. No command uses it yet |
 | `src/http.rs` | the request trait (revocation, the directory), origins |
 | `tests/support/mock.rs` | a mock athenahealth practice on 127.0.0.1 (also `make mock`) |
 | `docs/api.md` | athenahealth's behaviour and traps, quoted; read before changing sign-in or export |
@@ -79,8 +79,9 @@ Medical records are the most sensitive data a household has.
   (the effort's plan, §8, until the owner decides otherwise).
 - athena reads records through the API only. athenahealth's developer terms
   forbid screen scraping athenaOne, so there is no portal automation. Bills come
-  from a quick pay page the owner opened and saved. athena never presses that
-  page's Continue, which a reCAPTCHA check guards, and never pays.
+  from a quick pay page the owner opens and saves in their own browser. athena
+  controls no browser there (the site refuses one it does), never presses
+  Continue, which a reCAPTCHA check guards, and never pays.
 
 ## Credentials
 
@@ -158,8 +159,10 @@ Medical records are the most sensitive data a household has.
 - `tests/cli_surface.rs`: the binary's help, exit codes, JSON errors, `info`,
   completions, config, profiles and `--profile`, and the checks before the
   Keychain.
-- `tests/billing_commands.rs`: `billing show` and `export` over a saved page,
-  with a stand-in for `pdftotext`; the statement's code is in no output.
+- `tests/billing_commands.rs`: `billing open`, `show` and `export`, with
+  stand-ins for `pdftotext` and the browser and a temp downloads folder; the
+  statement's code is in no output and no argument. A test of `billing open`
+  always sets `ATHENA_OPENER`, so nothing opens on screen.
 - `tests/no_personal_data.rs`: every tracked file, and the fixtures' identities.
 
 `make mock` runs the mock as a server for dogfooding; `examples/mock_server.rs`

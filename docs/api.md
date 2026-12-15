@@ -37,8 +37,9 @@ Conditions][terms] forbid it outright: you may not "apply systems to extract
 or modify information from the API or athenaOne using technology or methods
 such as those commonly referred to as "web scraping," "data scraping," or
 "screen scraping"". athena reads records through the API only. Bills are not in
-that API; athena reads them from a page the owner saved themselves
-([Quick pay's page](#quick-pays-page)), which sends athenahealth nothing.
+that API; athena reads them from a page the owner opened and saved in their own
+browser ([Quick pay's page](#quick-pays-page)). It reads nothing from the browser
+and sends athenahealth nothing.
 
 ### The terms a registration agrees to
 
@@ -633,11 +634,18 @@ sends such an outcome; the mock's `withheld` mode serves Epic's shape.
 
 A practice's bills are not in the patient-access API. athenahealth shows them on
 **quick pay**, `https://payment.patient.athenahealth.com/statement/`, which a
-statement's code opens with no account. `athena billing show` and `billing
-export` read that page after the owner has saved it: opened in Chrome, then
-Print, Save as PDF, with "Headers and footers" on. They read the local file
-through `pdftotext` (poppler; `ATHENA_PDFTOTEXT` names another one), and use no
-network, no keychain, no browser and no profile.
+statement's code opens with no account. The owner opens the page and saves it;
+athena reads the file. No `billing` command uses the network, the keychain or a
+profile. `pdftotext` (poppler; `ATHENA_PDFTOTEXT` names another one) gives the
+PDF's text.
+
+- `billing open` takes the code from a prompt or stdin, opens the page with the
+  code filled in in the default browser, and waits for the PDF (below).
+- `billing show <FILE>` and `billing export <FILE>` read a PDF saved earlier.
+
+The PDF is Chrome's: Print, Save as PDF, with "Headers and footers" on. The
+practice's name and the day come from the header Chrome prints, so another
+browser's PDF is not recognized.
 
 **The code is a credential.** It is in the page's address
 (`?code=…&src=statement`), and so in the footer Chrome prints on every page of
@@ -646,7 +654,32 @@ it, and quotes no line of the page in an error. The PDF holds it all the same:
 treat the file as you would a password.
 
 **The address only fills in a form.** The bill loads once Continue is pressed,
-behind a reCAPTCHA check that a person is there. athena does not press it.
+behind a reCAPTCHA check that a person is there. athena does not press it. The
+site also refused the code in a browser that athena controlled over a debugging
+port, with the owner pressing Continue. So athena controls no browser here: the
+page opens in the owner's own, and athena sees only the file they save.
+
+### Opening it
+
+`billing open` keeps the code out of every process's arguments, where other users
+of the machine can read it. It writes a page that redirects to quick pay, in a
+new directory in the temp folder (file `0600`, directory `0700`), and gives that
+file to `open` (macOS) or `xdg-open`. `ATHENA_OPENER` names another program. The
+file is deleted after 30 seconds, or when the command ends or is interrupted
+first. The browser keeps the address, code included, in its history, as it would
+had the owner typed the code there. A browser in a sandbox that cannot read the
+temp folder (a snap on Linux) does not open the file: enter the code by hand.
+
+It then looks at the downloads folder once a second, for `--timeout` seconds (600
+by default). `--downloads` names another folder than `~/Downloads`. It considers
+a PDF only when the file was created after the command started, was not there
+before, and has not changed between two looks; a link is passed over. The first
+one that reads as quick pay's page is shown as `billing show` shows it, with its
+path (`file` with `--json`). Another document is passed over, and no message has
+its name or its text. No file is moved, changed or deleted. A quick pay page that
+cannot be read is reported, and the wait goes on, so it can be saved again under
+a new name; saving over an older file may keep that file's creation date, and
+then it is not seen.
 
 ### What is read
 

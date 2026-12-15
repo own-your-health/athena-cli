@@ -901,32 +901,60 @@ pub fn read(path: &Path) -> Result<(Vec<u8>, Page), CliError> {
             "{shown} is not a PDF of 32 MiB or less"
         )));
     }
-    let tool = std::env::var("ATHENA_PDFTOTEXT")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "pdftotext".into());
-    let text = pdf_text(&tool, path)?;
-    let page = parse(&text)?;
+    let page = parse(&pdf_text(path, PDFTOTEXT_TIMEOUT)?)?;
     Ok((bytes, page))
 }
 
-fn pdf_text(tool: &str, path: &Path) -> Result<String, CliError> {
+/// A file that may be the saved page: `None` when it is another document, or
+/// not a whole PDF yet. An error is quick pay's page, which cannot be read.
+pub fn recognize(path: &Path, limit: Duration) -> Result<Option<Page>, CliError> {
+    let readable = std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_FILE_BYTES);
+    let Some(text) = readable
+        .then(|| pdf_text(path, limit.min(PDFTOTEXT_TIMEOUT)).ok())
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    match body(&text) {
+        Ok(_) => parse(&text).map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
+fn pdftotext() -> Command {
+    let named = std::env::var_os("ATHENA_PDFTOTEXT").filter(|v| !v.is_empty());
+    let mut command = Command::new(named.unwrap_or_else(|| "pdftotext".into()));
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+    command
+}
+
+fn no_pdftotext(e: std::io::Error) -> CliError {
+    CliError::Other(format!("cannot run pdftotext, which reads the page: {e}")).with_remedy(
+        "install poppler (`brew install poppler`), or point ATHENA_PDFTOTEXT at a pdftotext",
+    )
+}
+
+/// Whether `pdftotext` is there, before the owner is asked for anything.
+pub fn check_pdftotext() -> Result<(), CliError> {
+    pdftotext()
+        .arg("-v")
+        .stdout(Stdio::null())
+        .status()
+        .map(|_| ())
+        .map_err(no_pdftotext)
+}
+
+fn pdf_text(path: &Path, limit: Duration) -> Result<String, CliError> {
     // An absolute path, so a file named like an option is never read as one.
     let path = std::path::absolute(path)
         .map_err(|e| CliError::Other(format!("the file's path does not resolve: {e}")))?;
-    let mut child = Command::new(tool)
+    let mut child = pdftotext()
         .args(["-layout", "-enc", "UTF-8", "-q"])
         .arg(path)
         .arg("-")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| {
-            CliError::Other(format!("cannot run pdftotext, which reads the page: {e}")).with_remedy(
-                "install poppler (`brew install poppler`), or point ATHENA_PDFTOTEXT at a pdftotext",
-            )
-        })?;
+        .map_err(no_pdftotext)?;
     let mut stdout = child.stdout.take().expect("piped stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -936,7 +964,7 @@ fn pdf_text(tool: &str, path: &Path) -> Result<String, CliError> {
             .read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
-    let deadline = Instant::now() + PDFTOTEXT_TIMEOUT;
+    let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),

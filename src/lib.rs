@@ -9,6 +9,7 @@
 //! [`env`], [`directory`] and [`login`].
 
 pub mod billing;
+pub mod billing_open;
 pub mod cli;
 pub mod config;
 pub mod directory;
@@ -22,7 +23,6 @@ pub mod logout;
 pub mod oauth;
 pub mod payment_plan;
 pub mod practice;
-pub mod quickpay;
 pub mod registration;
 pub mod session;
 pub mod smart;

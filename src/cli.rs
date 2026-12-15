@@ -30,7 +30,6 @@ use pk_cli_http::BlockingTransport;
 use pk_cli_selfupdate::{SelfUpdateArgs, Updater};
 use serde_json::{json, Map, Value};
 
-use crate::billing;
 use crate::config::{self, Config, Practice};
 use crate::directory::{self, Directory};
 use crate::documents;
@@ -43,6 +42,7 @@ use crate::practice;
 use crate::registration::{self, RegisterEnv};
 use crate::session::{self, SessionEntry, SessionIndex, Store};
 use crate::stream::{self, Header};
+use crate::{billing, billing_open};
 use crate::{unix_now, BIN, REPO, VERSION};
 use pk_med_records::{refuse_profile, require_profile, EarlierSignIns};
 use pk_med_smart::{
@@ -121,6 +121,12 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum BillingCmd {
+    /// Open quick pay in your browser with the statement's code filled in, then
+    /// read the page once you have saved it as a PDF (billing-page/v1).
+    ///
+    /// You press Continue and save the page; athena clicks and reads nothing
+    /// there. The code comes from a prompt, or from stdin.
+    Open(BillingOpenCmd),
     /// What the page says: the amount due, the summary and each open bill
     /// (billing-page/v1).
     Show {
@@ -130,6 +136,17 @@ pub enum BillingCmd {
     },
     /// The page's bills as FHIR, in a records-stream/v1 stream on stdout.
     Export(BillingExportCmd),
+}
+
+#[derive(Args, Debug)]
+pub struct BillingOpenCmd {
+    /// The folder your browser saves to. Default: ~/Downloads.
+    #[arg(long, value_name = "DIR")]
+    pub downloads: Option<PathBuf>,
+    /// How many seconds to wait for the saved page.
+    #[arg(long, value_name = "SECONDS", default_value_t = 600,
+          value_parser = clap::value_parser!(u64).range(1..=3600))]
+    pub timeout: u64,
 }
 
 #[derive(Args, Debug)]
@@ -693,8 +710,45 @@ pub fn run(cli: Cli) -> Result<i32, CliError> {
     done.map(|()| 0)
 }
 
+fn billing_open_cmd(ctx: &Ctx, args: BillingOpenCmd) -> Result<(), CliError> {
+    use std::io::IsTerminal;
+    let folder = match args.downloads {
+        Some(dir) => dir,
+        None => std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(|h| PathBuf::from(h).join("Downloads"))
+            .ok_or_else(|| CliError::Usage("$HOME is not set: pass --downloads <DIR>".into()))?,
+    };
+    let downloads = billing_open::Downloads::watch(&folder, std::time::Duration::from_secs(1))?;
+    billing::check_pdftotext()?;
+    let raw = if std::io::stdin().is_terminal() {
+        pk_cli_secrets::Secret::prompt("Statement code (not shown)")?
+    } else {
+        pk_cli_secrets::read_stdin()?
+    };
+    let code = billing_open::Code::parse(&raw)?;
+    drop(raw);
+    let (file, page) = billing_open::run(
+        code,
+        &billing_open::default_browser,
+        &downloads,
+        std::time::Duration::from_secs(args.timeout),
+        &mut |line| eprintln!("{line}"),
+    )?;
+    if ctx.json {
+        let mut v = page.json();
+        v["file"] = file.display().to_string().into();
+        output::json(&v);
+    } else {
+        print!("{}", page.text());
+        println!("\nSaved page: {}", file.display());
+    }
+    Ok(())
+}
+
 fn billing_cmd(ctx: &Ctx, cmd: BillingCmd) -> Result<(), CliError> {
     let args = match cmd {
+        BillingCmd::Open(args) => return billing_open_cmd(ctx, args),
         BillingCmd::Show { file } => {
             let (_, page) = billing::read(&file)?;
             if ctx.json {

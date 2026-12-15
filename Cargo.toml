@@ -49,9 +49,9 @@ base64 = "0.22"
 # A document id too long for a file name is shortened to a prefix and its
 # hash; the mock's PKCE check (S256) uses it too.
 sha2 = "0.11"
-# Chrome's debugging connection, for quick pay's one page visit. The version
-# pk-cli-browser uses; loopback only, so no TLS.
-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Ctrl-C during `billing open` deletes the file that holds the statement's
+# code. The version pk-cli-browser uses.
+ctrlc = { version = "3.5", features = ["termination"] }
 
 [dev-dependencies]
 pk-med-records = { git = "https://github.com/own-your-health/medical-common", tag = "v0.6.21", features = ["test-util"] }

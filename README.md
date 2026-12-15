@@ -124,6 +124,7 @@ keeps it. `athena --profile <NAME> auth status` shows each sign-in's end
 | `patients list [--org <ORG>]` | The patients signed in, each with `self` or `proxy` (`patient-list/v1`) |
 | `records export --patient <ID> [--since D] --ndjson` | Every resource the practice serves to the patient, files included, as `records-stream/v1`. For an athenahealth-wide sign-in, the header names the record's practice: a practice profile with its practice id, else the directory when it lists one name ([docs/api.md](docs/api.md#which-practice-a-record-is-at)) |
 | `documents list\|download` | Visit notes, reports and results' forms (`documents/v1`) |
+| `billing open [--downloads <DIR>] [--timeout <SECONDS>]` | Opens athenahealth's quick pay page in your browser with your statement's code filled in, waits for you to save it as a PDF, and shows the bill. The code comes from a prompt or stdin; see [Bills](#bills) |
 | `billing show <FILE>` | The bills on a quick pay page you saved as a PDF (`billing-page/v1`): the amount due, what was billed, adjusted and paid, and each open bill. No sign-in and no network; see [Bills](#bills) |
 | `billing export <FILE> --ndjson [--patient <ID>] [--include-page]` | Those bills as `records-stream/v1`, one patient's at a time. The page itself is left out unless `--include-page` is given |
 | `api GET <path>` | One FHIR read as the signed-in patient |
@@ -178,13 +179,24 @@ complete export, and exits with its error's code. v0.1.0 wrote a new
 ## Bills
 
 athenahealth's patient-access API has no bills. A practice's are on
-athenahealth's quick pay page, which the code on your statement opens. Save the
-page and `athena` reads the file:
+athenahealth's quick pay page, which the code on your statement opens. You save
+the page and `athena` reads the file. It needs Chrome as your default browser, and
+poppler, whose `pdftotext` reads the PDF (`brew install poppler`).
 
-1. Open quick pay in Chrome with your statement's code.
-2. Print, choose **Save as PDF**, and turn on **Headers and footers** under More
-   settings: the practice's name and the day come from there.
-3. Install poppler, whose `pdftotext` reads the PDF (`brew install poppler`).
+```sh
+athena billing open                  # asks for the statement's code
+```
+
+1. Quick pay opens in your browser with the code filled in. Press **Continue**.
+2. When the bill has loaded, print the page, choose **Save as PDF**, and turn on
+   **Headers and footers** under More settings: the practice's name and the day
+   come from there.
+3. Save it to Downloads under a new name. `athena` sees the file and shows the
+   bill. It clicks nothing and reads nothing in the browser.
+
+macOS may ask once whether your terminal may read the Downloads folder. With
+another default browser, open quick pay in Chrome yourself and save the page. A
+page you saved earlier reads the same way:
 
 ```sh
 athena billing show page.pdf

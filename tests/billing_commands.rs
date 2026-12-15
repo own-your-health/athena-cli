@@ -1,6 +1,8 @@
 //! `athena billing` as a command, over a saved page. The page's text comes
 //! from a stand-in for `pdftotext` (`ATHENA_PDFTOTEXT`) that prints a fixture,
 //! so no test needs poppler, a browser, the network or the keychain.
+//! `billing open` gets a stand-in for the browser too (`ATHENA_OPENER`) and a
+//! temp downloads folder, so nothing opens on screen.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -55,9 +57,13 @@ fn home() -> PathBuf {
 fn tool(home: &Path, text: &str) -> PathBuf {
     let (words, tool) = (home.join("page.txt"), home.join("pdftotext"));
     std::fs::write(&words, text).unwrap();
-    std::fs::write(&tool, format!("#!/bin/sh\ncat '{}'\n", words.display())).unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script(&tool, &format!("cat '{}'", words.display()));
     tool
+}
+
+fn script(path: &Path, body: &str) {
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn run_with(home: &Path, tool: &Path, args: &[&str]) -> Run {
@@ -222,4 +228,184 @@ fn files_and_pdftotext_are_checked() {
         "{}",
         r.err
     );
+}
+
+/// `billing open` in a home of its own, where the "browser" is a shell script
+/// and a PDF's text is the file itself. The script finds the folder in `$D`
+/// and these files in `$H`: `quickpay.pdf`, the page, and `other.pdf`.
+struct Open {
+    home: PathBuf,
+    downloads: PathBuf,
+}
+
+impl Open {
+    fn new() -> Open {
+        let home = home();
+        let downloads = home.join("Downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        std::fs::write(home.join("quickpay.pdf"), pdf(&fixture("one-bill.txt"))).unwrap();
+        std::fs::write(home.join("other.pdf"), pdf("SECRETWORDS")).unwrap();
+        // `pdftotext -layout -enc UTF-8 -q <file> -`
+        script(&home.join("pdftotext"), "cat \"$5\"");
+        Open { home, downloads }
+    }
+
+    /// Run with `saves` as what the owner does once the page is open.
+    fn run(&self, saves: &str, args: &[&str]) -> Run {
+        let opener = self.home.join("opener");
+        let body = format!(
+            "H='{}'; D='{}'\nprintf '%s\\n' \"$@\" > \"$H/argv\"\nps -ww -o args= -p $PPID >> \"$H/argv\"\n\
+             env >> \"$H/argv\"\ncp \"$1\" \"$H/redirect\"\n({saves}) >/dev/null 2>&1 &",
+            self.home.display(),
+            self.downloads.display()
+        );
+        script(&opener, &body);
+        let out = Command::cargo_bin("athena")
+            .unwrap()
+            .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", &self.home)
+            .env("TMPDIR", &self.home)
+            .env("ATHENA_KEYCHAIN_SERVICE", "piekstra.athena.hermetic-tests")
+            .env("ATHENA_PDFTOTEXT", self.home.join("pdftotext"))
+            .env("ATHENA_OPENER", &opener)
+            .env_remove("ATHENA_CONFIG")
+            .args(["billing", "open"])
+            .args(args)
+            .write_stdin(format!("{CODE}\n"))
+            .output()
+            .unwrap();
+        let run = Run {
+            exit: out.status.code().unwrap_or(-1),
+            out: String::from_utf8(out.stdout).unwrap(),
+            err: String::from_utf8(out.stderr).unwrap(),
+        };
+        let argv = std::fs::read_to_string(self.home.join("argv")).unwrap_or_default();
+        for shown in [&run.out, &run.err, &argv] {
+            assert!(!shown.contains(CODE), "the statement's code is in {shown}");
+            assert!(!shown.contains("SECRETWORDS"), "{shown}");
+        }
+        // The file that held the code is gone, its directory too.
+        for entry in std::fs::read_dir(&self.home).unwrap().flatten() {
+            let name = entry.file_name().into_string().unwrap();
+            assert!(!name.starts_with("athena-quickpay-"), "{name} is left");
+        }
+        run
+    }
+}
+
+fn pdf(text: &str) -> String {
+    format!("%PDF-1.4\n{text}")
+}
+
+#[test]
+fn open_shows_the_page_the_owner_saves() {
+    let open = Open::new();
+    let r = open.run("sleep 1; cp \"$H/quickpay.pdf\" \"$D/page.pdf\"", &[]);
+    assert_eq!(r.exit, 0, "{}", r.err);
+    let saved = open.downloads.join("page.pdf");
+    assert!(r.out.starts_with("Example Family Practice: $40.00 due"));
+    assert!(r.out.contains(&format!("Saved page: {}", saved.display())));
+    assert!(r.err.contains("Press Continue"), "{}", r.err);
+    // The browser was sent to the page, code and all, by the file alone.
+    let redirect = std::fs::read_to_string(open.home.join("redirect")).unwrap();
+    assert!(redirect.contains("payment.patient.athenahealth.com/statement/?code=EXAMPLECODE"));
+    let argv = std::fs::read_to_string(open.home.join("argv")).unwrap();
+    assert!(argv.contains("billing open"), "ps saw the command: {argv}");
+    // The owner's file is as they saved it.
+    assert_eq!(
+        std::fs::read_to_string(saved).unwrap(),
+        pdf(&fixture("one-bill.txt"))
+    );
+}
+
+#[test]
+fn open_json_is_the_page_and_its_path() {
+    let open = Open::new();
+    let r = open.run("cp \"$H/quickpay.pdf\" \"$D/Page.PDF\"", &["--json"]);
+    assert_eq!(r.exit, 0, "{}", r.err);
+    let v = r.json();
+    assert_eq!(v["schema"], "billing-page/v1");
+    assert_eq!(
+        v["file"],
+        open.downloads.join("Page.PDF").display().to_string()
+    );
+}
+
+#[test]
+fn open_waits_for_the_whole_file() {
+    let open = Open::new();
+    let saves = "head -c 700 \"$H/quickpay.pdf\" > \"$D/page.pdf\"; sleep 3; \
+                 tail -c +701 \"$H/quickpay.pdf\" >> \"$D/page.pdf\"";
+    let r = open.run(saves, &["--timeout", "20"]);
+    assert_eq!(r.exit, 0, "{}", r.err);
+    assert!(r.out.contains("$40.00 due"), "{}", r.out);
+}
+
+#[test]
+fn open_passes_over_other_pdfs_and_old_ones() {
+    let open = Open::new();
+    let old = open.downloads.join("old-page.pdf");
+    std::fs::copy(open.home.join("quickpay.pdf"), &old).unwrap();
+    // Made before the command, moved in while it waits.
+    std::fs::copy(&old, open.home.join("moved.pdf")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let saves =
+        "cp \"$H/other.pdf\" \"$D/private-name.pdf\"; mv \"$H/moved.pdf\" \"$D/moved.pdf\"; \
+                 cp \"$H/quickpay.pdf\" \"$D/page.txt\"; ln -s \"$H/quickpay.pdf\" \"$D/link.pdf\"";
+    let r = open.run(saves, &["--timeout", "4"]);
+    assert_eq!((r.exit, r.out.as_str()), (1, ""), "{}", r.err);
+    assert!(
+        r.err
+            .contains("within 4 seconds (1 other new PDF was left alone)"),
+        "{}",
+        r.err
+    );
+    for name in ["private-name", "old-page", "moved", "link"] {
+        assert!(!r.err.contains(name), "{}", r.err);
+    }
+    for name in ["private-name.pdf", "old-page.pdf", "moved.pdf"] {
+        assert!(open.downloads.join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn open_says_why_a_saved_page_cannot_be_read() {
+    let open = Open::new();
+    let plan = fixture("one-bill.txt").replace("Questions?", "Your Payment Plan\nQuestions?");
+    std::fs::write(open.home.join("plan.pdf"), pdf(&plan)).unwrap();
+    let saves = "cp \"$H/plan.pdf\" \"$D/page.pdf\"";
+    let r = open.run(saves, &["--timeout", "4"]);
+    assert_eq!((r.exit, r.out.as_str()), (1, ""), "{}", r.err);
+    assert!(r.err.contains("payment plan"), "{}", r.err);
+    // One that reads, saved next, is taken.
+    let saves = format!("{saves}; sleep 4; cp \"$H/quickpay.pdf\" \"$D/again.pdf\"");
+    let open = Open::new();
+    std::fs::write(open.home.join("plan.pdf"), pdf(&plan)).unwrap();
+    let r = open.run(&saves, &["--timeout", "20"]);
+    assert_eq!(r.exit, 0, "{}", r.err);
+    assert!(r.out.contains("again.pdf"));
+}
+
+#[test]
+fn open_checks_what_it_needs_before_the_browser() {
+    let open = Open::new();
+    let missing = open.home.join("nowhere").display().to_string();
+    let r = open.run("true", &["--downloads", &missing]);
+    assert_eq!(r.exit, 4, "{}", r.err);
+    let r = open.run("true", &["--timeout", "0"]);
+    assert_eq!(r.exit, 2, "{}", r.err);
+    std::fs::remove_file(open.home.join("pdftotext")).unwrap();
+    let r = open.run("true", &[]);
+    assert_eq!(r.exit, 1, "{}", r.err);
+    assert!(!open.home.join("argv").exists(), "the browser was opened");
+}
+
+#[test]
+fn open_stopped_partway_leaves_no_code_behind() {
+    for signal in ["INT", "TERM"] {
+        let open = Open::new();
+        // The opener's parent is athena. `run` checks that the file is gone.
+        let r = open.run(&format!("sleep 1; kill -{signal} $PPID"), &[]);
+        assert_eq!((r.exit, r.out.as_str()), (130, ""), "{signal}: {}", r.err);
+    }
 }

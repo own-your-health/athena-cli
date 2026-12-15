@@ -4,6 +4,10 @@ Releases before v0.7.1 are described on the repository's releases page.
 
 ## v0.10.0
 
+- New: **`athena billing open`** opens athenahealth's quick pay page in your
+  browser with your statement's code filled in, waits for you to save the page as
+  a PDF, and shows the bill. The code comes from a prompt or stdin, and is in no
+  process's arguments. athena clicks nothing and reads nothing in the browser.
 - New: **`athena billing show <FILE>`** prints the bills on athenahealth's quick
   pay page, saved from Chrome as a PDF (`billing-page/v1`): the amount due, what
   was billed, adjusted and paid, and each open bill. It needs `pdftotext`
